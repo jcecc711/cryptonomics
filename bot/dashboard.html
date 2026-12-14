@@ -1192,6 +1192,50 @@ const Charts = (() => {
     }
     return out;
   }
+  // The dip ladder replayed on this chart's candles (bench/dip_ladder.py, the live sleeves' rule): every quarter sells
+  // on a DI cross down (once DI+ has led), the stop or the bear window; after a sell at X each quarter buys back at its
+  // own dip under X, or on the next fresh DI cross up. No dip buys on days 540 to dip_block_end after a halving.
+  // On this timeframe's candles (the bot checks every 5 minutes), so fills are approximate.
+  const HALVINGS = ["2012-11-28", "2016-07-09", "2020-05-11", "2024-04-20", "2028-04-15"].map(d => Date.parse(d + "T00:00:00Z") / 1000);
+  const daysSinceHalving = t => { let h = null; for (const x of HALVINGS) if (x <= t) h = x; return h == null ? null : Math.floor((t - h) / 86400); };
+  let ladderLines = [];
+  function ladderSignals() {
+    const c = (S.status && S.status.settings) || {}, rungs = c.dip_ladder || [0.06, 0.1, 0.14, 0.18];
+    const stop = c.stop_pct == null ? 0.08 : c.stop_pct, pauseEnd = c.dip_block_end || 1000, bearOn = c.bear_filter !== "off";
+    const b = st.bars, n = b.length - 1, sec = TF_SEC[st.tf] || 86400;
+    if (n < 120 || !rungs.length) return {out: [], levels: []};
+    const d = Ind.dmi(b.map(x => x.h), b.map(x => x.l), b.map(x => x.c), diLen(), 9);
+    const R = rungs.map(r => ({r, held: false, entry: 0, x: null, armed: false, seen: false}));
+    const out = [], pct = r => Math.round(r * 100) + "%";
+    for (let i = 100; i < n; i++) {                 // closed candles; a reading is known when its candle closes
+      const up = d.p[i] > d.m[i], day = daysSinceHalving(b[i].t + sec);
+      const bear = bearOn && day != null && day >= 540 && day <= 910, paused = bearOn && day != null && day >= 540 && day < pauseEnd;
+      const sold = [], bought = [];
+      for (const g of R) {
+        if (g.held) {
+          g.seen = g.seen || up;
+          if (bear || (stop && b[i].c < g.entry * (1 - stop)) || (g.seen && !up)) {
+            g.held = false; g.x = b[i].c; g.armed = !up; sold.push(g.r);
+          }
+          continue;
+        }
+        if (!up) g.armed = true;
+        if (bear) continue;
+        const lv = g.x ? g.x * (1 - g.r) : null;
+        if (lv && !paused && b[i].l <= lv) { g.held = true; g.entry = Math.min(b[i].o, lv); g.seen = up; bought.push([g.r, g.entry, "dip"]); }
+        else if (up && g.armed) { g.held = true; g.entry = b[i].c; g.seen = up; bought.push([g.r, g.entry, "DI"]); }
+      }
+      if (sold.length) out.push({time: b[i].t, position: "aboveBar", color: "#c2255c", shape: "arrowDown",
+        text: "sell" + (sold.length < R.length ? " " + sold.map(x => Math.round(x * 100)).join("/") + "%" : "")});
+      const dips = bought.filter(x => x[2] === "dip"), di = bought.filter(x => x[2] === "DI");
+      if (dips.length) out.push({time: b[i].t, position: "belowBar", color: "#7c5cff", shape: "arrowUp",
+        text: "dip " + dips.map(x => Math.round(x[0] * 100)).join("/") + "%"});
+      if (di.length) out.push({time: b[i].t, position: "belowBar", color: "#7c5cff", shape: "arrowUp",
+        text: "DI buy" + (di.length === R.length ? "" : " " + di.map(x => Math.round(x[0] * 100)).join("/") + "%")});
+    }
+    const levels = R.filter(g => !g.held && g.x).map(g => [g.x * (1 - g.r), pct(g.r)]);
+    return {out, levels};
+  }
   // the same Enter / Exit rules, with the test DI length, ADX smoothing and ADX level (squares)
   function testSignals() {
     const b = st.bars, n = b.length - 1, T = test.dmi.on ? test.dmi : {n: 38, sm: 9, level: 14};
@@ -1245,6 +1289,14 @@ const Charts = (() => {
       position: x.side === "up" ? "aboveBar" : "belowBar", color: x.side === "up" ? "#e5484d" : "#12a150", shape: "square", size: 0.7,
       text: x.side === "up" ? "up line broke" : "down line broke"}));
     if (test.signals) m.push(...testSignals());
+    ladderLines.forEach(l => { try { main.series.price.removePriceLine(l); } catch (e) {} });
+    ladderLines = [];
+    if (store.get("ladderSig", true) && /^BTC/.test(st.sym)) {
+      const L = ladderSignals();
+      m.push(...L.out);
+      L.levels.forEach(([v, t]) => ladderLines.push(main.series.price.createPriceLine({price: v, color: "#7c5cff",
+        lineWidth: 1, lineStyle: LW.LineStyle.Dotted, axisLabelVisible: true, title: "ladder " + t + " buy"})));
+    }
     if (st.sym === S.status.symbol) {                // real fills: the bot's trades and manual buys (bold arrows)
       const first = st.bars[0].t, snap = t => { let lo = 0, hi = st.bars.length - 1; if (t < first) return null;
         while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (st.bars[mid].t <= t) lo = mid; else hi = mid - 1; } return st.bars[lo].t; };
@@ -1618,12 +1670,14 @@ const Charts = (() => {
     $("#ind-pop").innerHTML = `<h4>Your MA + EMA set</h4>` + Object.entries(MA_SET).map(([n, [, , c]]) => box(n, n, c)).join("") +
       `<h4>On the price chart</h4>${box("vol", "Volume")}${box("bb", "Bollinger Bands (20, 2)", "#7c5cff")}` +
       `<label><input type="checkbox" id="sig-toggle" ${store.get("showSig", true) ? "checked" : ""}>Strategy signals (Enter · Exit)<i style="background:#0ca678"></i></label>` +
+      `<label><input type="checkbox" id="ladder-toggle" ${store.get("ladderSig", true) ? "checked" : ""}>Dip ladder: purple ▲ buys (dip 6/10% = which quarters), ▼ sells, dotted buy-back levels<i style="background:#7c5cff"></i></label>` +
       `<label><input type="checkbox" id="crosstl-toggle" ${store.get("crossTL", true) ? "checked" : ""}>Cross trend lines (from each DI cross, re-steepen)<i style="background:#e5484d"></i></label>` +
       `<label><input type="checkbox" id="autotl-toggle" ${store.get("autoTL", true) ? "checked" : ""}>Auto trend lines (tops · bottoms)<i style="background:#e5484d"></i></label>` +
       `<label><input type="checkbox" id="swing-toggle" ${store.get("swings", true) ? "checked" : ""}>Swing points ▲ support · ▼ resistance<i style="background:#12a150"></i></label>` +
       `<h4>Panels below</h4>` + Object.entries(PANES).map(([k, n]) => box(k, n)).join("");
     $$("#ind-pop input[data-ind]").forEach(i => i.onchange = () => { i.checked ? inds.add(i.dataset.ind) : inds.delete(i.dataset.ind); store.set("inds", [...inds]); rebuild(true); });
     $("#sig-toggle").onchange = e => { store.set("showSig", e.target.checked); markers(); };
+    $("#ladder-toggle").onchange = e => { store.set("ladderSig", e.target.checked); markers(); };
     $("#autotl-toggle").onchange = e => { store.set("autoTL", e.target.checked); render(); };
     $("#crosstl-toggle").onchange = e => { store.set("crossTL", e.target.checked); render(); markers(); };
     $("#swing-toggle").onchange = e => { store.set("swings", e.target.checked); markers(); };
