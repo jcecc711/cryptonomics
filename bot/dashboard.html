@@ -1253,6 +1253,45 @@ const Charts = (() => {
     }
     return out;
   }
+  // "5/10 Bear-Bull": 5/10 EMA crosses filtered by the MA55, on closed candles. Bias: bull while the 10 EMA is
+  // above the MA55, bear while it's below.
+  //   bear bias: no buy while the candle closes under the MA55 (buys once it closes above, 5 still over 10);
+  //              a buy taken in a bear bias is a quick trade: out on the first red candle.
+  //   bull bias: no sell while the candle closes over the MA55 (sells once it closes below, 5 still under 10);
+  //              a sell taken in a bull bias is a quick exit: back in on the first green candle.
+  //   otherwise a cross up buys and a cross down sells.
+  function bearBull() {
+    const b = st.bars, n = b.length - 1, out = [];
+    if (n < 60) return out;
+    const c = b.map(x => x.c), e5 = Ind.ema(c, 5), e10 = Ind.ema(c, 10), ma = Ind.sma(c, 55);
+    let held = false, quickExit = false, quickBack = false;
+    const buy = (i, t) => { held = true; out.push({time: b[i].t, position: "belowBar", color: "#12a150", shape: "circle", size: 1.2, text: t}); };
+    const sell = (i, t) => { held = false; out.push({time: b[i].t, position: "aboveBar", color: "#e5484d", shape: "circle", size: 1.2, text: t}); };
+    for (let i = 56; i < n; i++) {                   // closed candles only
+      if (ma[i] == null) continue;
+      const up = e5[i] > e10[i], crossUp = up && !(e5[i - 1] > e10[i - 1]), crossDn = !up && e5[i - 1] > e10[i - 1];
+      const bull = e10[i] > ma[i], above = b[i].c > ma[i], green = b[i].c > b[i].o, red = b[i].c < b[i].o;
+      const wasAbove = ma[i - 1] != null && b[i - 1].c > ma[i - 1];
+      const crossedUnder = !above && wasAbove, crossedOver = above && !wasAbove;   // the close crossing the MA55
+      if (held) {
+        if (quickExit) { if (red) { sell(i, "BB sell (first red)"); quickExit = false; } continue; }
+        if (!up && (crossDn || crossedUnder)) {       // a sell signal, or one held back by the MA55 that now counts
+          if (bull && above) continue;                // bull bias, price over the MA55: hold
+          if (bull) { sell(i, "BB sell (quick)"); quickBack = true; } else sell(i, "BB sell");
+        }
+      } else {
+        if (quickBack) {                              // back in on the first green; in a bear bias by now, that's a quick trade too
+          if (green) { buy(i, "BB buy (first green)"); quickBack = false; quickExit = !bull; }
+          continue;
+        }
+        if (up && (crossUp || crossedOver)) {         // a buy signal, or one held back by the MA55 that now counts
+          if (!bull && !above) continue;              // bear bias, price under the MA55: no buy
+          if (!bull) { buy(i, "BB buy (quick)"); quickExit = true; } else buy(i, "BB buy");
+        }
+      }
+    }
+    return out;
+  }
   // the same Enter / Exit rules, with the test DI length, ADX smoothing and ADX level (squares)
   function testSignals() {
     const b = st.bars, n = b.length - 1, T = test.dmi.on ? test.dmi : {n: 38, sm: 9, level: 14};
@@ -1307,6 +1346,7 @@ const Charts = (() => {
       text: x.side === "up" ? "up line broke" : "down line broke"}));
     if (test.signals) m.push(...testSignals());
     if (test.crosses) m.push(...testCrosses());
+    if (store.get("bearBull", false)) m.push(...bearBull());
     if (store.get("emaX", false) && st.bars.length > 20) {   // 5/10 EMA cross on closed candles
       const b = st.bars, c = b.map(x => x.c), f = Ind.ema(c, 5), sl = Ind.ema(c, 10);
       for (let i = 14; i < b.length - 1; i++) {
@@ -1697,6 +1737,7 @@ const Charts = (() => {
       `<h4>On the price chart</h4>${box("vol", "Volume")}${box("bb", "Bollinger Bands (20, 2)", "#7c5cff")}` +
       `<label><input type="checkbox" id="sig-toggle" ${store.get("showSig", true) ? "checked" : ""}>Strategy signals (Enter · Exit)<i style="background:#0ca678"></i></label>` +
       `<label><input type="checkbox" id="emax-toggle" ${store.get("emaX", false) ? "checked" : ""}>5/10EMAX: green dot = EMA 5 crosses above 10, red = below<i style="background:#12a150"></i></label>` +
+      `<label><input type="checkbox" id="bb-toggle" ${store.get("bearBull", false) ? "checked" : ""}>5/10 Bear-Bull: 5/10 crosses filtered by the MA55 (bear: no buys under it, quick trades out on the first red; bull: no sells over it, quick exits back in on the first green)<i style="background:#4263eb"></i></label>` +
       `<label><input type="checkbox" id="ladder-toggle" ${store.get("ladderSig", true) ? "checked" : ""}>Dip ladder: purple ▲ buys (dip 6/10% = which quarters), ▼ sells, dotted buy-back levels<i style="background:#7c5cff"></i></label>` +
       `<label><input type="checkbox" id="crosstl-toggle" ${store.get("crossTL", true) ? "checked" : ""}>Cross trend lines (from each DI cross, re-steepen)<i style="background:#e5484d"></i></label>` +
       `<label><input type="checkbox" id="autotl-toggle" ${store.get("autoTL", true) ? "checked" : ""}>Auto trend lines (tops · bottoms)<i style="background:#e5484d"></i></label>` +
@@ -1705,6 +1746,7 @@ const Charts = (() => {
     $$("#ind-pop input[data-ind]").forEach(i => i.onchange = () => { i.checked ? inds.add(i.dataset.ind) : inds.delete(i.dataset.ind); store.set("inds", [...inds]); rebuild(true); });
     $("#sig-toggle").onchange = e => { store.set("showSig", e.target.checked); markers(); };
     $("#emax-toggle").onchange = e => { store.set("emaX", e.target.checked); markers(); };
+    $("#bb-toggle").onchange = e => { store.set("bearBull", e.target.checked); markers(); };
     $("#ladder-toggle").onchange = e => { store.set("ladderSig", e.target.checked); markers(); };
     $("#autotl-toggle").onchange = e => { store.set("autoTL", e.target.checked); render(); };
     $("#crosstl-toggle").onchange = e => { store.set("crossTL", e.target.checked); render(); markers(); };
