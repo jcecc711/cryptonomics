@@ -1238,6 +1238,21 @@ const Charts = (() => {
     const levels = R.filter(g => !g.held && g.x).map(g => [g.x * (1 - g.r), pct(g.r)]);
     return {out, levels};
   }
+  // dots where the two shortest ticked test lines cross: green when the faster crosses above, red below
+  function testCrosses() {
+    const on = test.lines.filter(x => x.on).sort((a, z) => a.n - z.n);
+    const b = st.bars, n = b.length - 1;
+    if (on.length < 2 || n < on[1].n + 2) return [];
+    const c = b.map(x => x.c), line = x => x.f === "ema" ? Ind.ema(c, x.n) : Ind.sma(c, x.n);
+    const f = line(on[0]), sl = line(on[1]), lab = `${on[0].n}/${on[1].n}`, out = [];
+    for (let i = on[1].n + 1; i < n; i++) {          // closed candles only
+      if ([f[i], sl[i], f[i - 1], sl[i - 1]].some(v => v == null || v !== v)) continue;
+      const up = f[i] > sl[i], was = f[i - 1] > sl[i - 1];
+      if (up && !was) out.push({time: b[i].t, position: "belowBar", color: "#12a150", shape: "circle", text: "T " + lab + "▲"});
+      if (!up && was) out.push({time: b[i].t, position: "aboveBar", color: "#e5484d", shape: "circle", text: "T " + lab + "▼"});
+    }
+    return out;
+  }
   // the same Enter / Exit rules, with the test DI length, ADX smoothing and ADX level (squares)
   function testSignals() {
     const b = st.bars, n = b.length - 1, T = test.dmi.on ? test.dmi : {n: 38, sm: 9, level: 14};
@@ -1291,6 +1306,7 @@ const Charts = (() => {
       position: x.side === "up" ? "aboveBar" : "belowBar", color: x.side === "up" ? "#e5484d" : "#12a150", shape: "square", size: 0.7,
       text: x.side === "up" ? "up line broke" : "down line broke"}));
     if (test.signals) m.push(...testSignals());
+    if (test.crosses) m.push(...testCrosses());
     if (store.get("emaX", false) && st.bars.length > 20) {   // 8/13 EMA cross on closed candles
       const b = st.bars, c = b.map(x => x.c), f = Ind.ema(c, 8), sl = Ind.ema(c, 13);
       for (let i = 14; i < b.length - 1; i++) {
@@ -1696,7 +1712,7 @@ const Charts = (() => {
   }
   $("#ind-btn").onclick = e => { e.stopPropagation(); $("#ind-menu").classList.toggle("open"); };
   function renderTest() {
-    const active = test.lines.some(x => x.on) || test.dmi.on || test.signals;
+    const active = test.lines.some(x => x.on) || test.dmi.on || test.signals || test.crosses;
     $("#test-btn").classList.toggle("on", active);
     const num = (k, v, min, max) => `<input type="number" data-k="${k}" value="${v}" min="${min}" max="${max}">`;
     $("#test-pop").innerHTML = `<h4>Test lines on the price chart (dashed)</h4>` +
@@ -1704,6 +1720,7 @@ const Charts = (() => {
         <span class="sw" style="color:${TEST_COLORS[i]}"></span>
         <select data-k="l${i}.f"><option value="ema" ${x.f === "ema" ? "selected" : ""}>EMA</option><option value="sma" ${x.f === "sma" ? "selected" : ""}>MA</option></select>
         ${num(`l${i}.n`, x.n, 2, 400)}</div>`).join("") +
+      `<div class="trow"><input type="checkbox" data-k="crosses" ${test.crosses ? "checked" : ""}> Dots where the two shortest ticked lines cross (green up, red down)</div>` +
       `<h4>Test DI / ADX (dashed, in the DI pane)</h4>
       <div class="trow"><input type="checkbox" data-k="dmi.on" ${test.dmi.on ? "checked" : ""}>
         DI length ${num("dmi.n", test.dmi.n, 3, 200)} smoothing ${num("dmi.sm", test.dmi.sm, 2, 100)}</div>
@@ -1717,10 +1734,11 @@ const Charts = (() => {
       test.lines = test.lines.map((x, i) => ({on: v(`l${i}.on`).checked, f: v(`l${i}.f`).value, n: int(`l${i}.n`, 2, 400, x.n)}));
       test.dmi = {on: v("dmi.on").checked, n: int("dmi.n", 3, 200, 14), sm: int("dmi.sm", 2, 100, 14), level: int("dmi.level", 1, 80, 20)};
       test.signals = v("signals").checked;
+      test.crosses = v("crosses").checked;
       store.set("testInd", test); renderTest(); rebuild(true); $("#test-menu").classList.remove("open");
     };
     $("#test-clear").onclick = () => {
-      test = {lines: test.lines.map(x => ({...x, on: false})), dmi: {...test.dmi, on: false}, signals: false};
+      test = {lines: test.lines.map(x => ({...x, on: false})), dmi: {...test.dmi, on: false}, signals: false, crosses: false};
       store.set("testInd", test); renderTest(); rebuild(true); $("#test-menu").classList.remove("open");
     };
   }
