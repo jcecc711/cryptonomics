@@ -74,7 +74,7 @@ def trade_alerts(cfg, results, price):
     for name, (sig, action, note) in results.items():
         if not action:
             continue
-        filled = bool(note) and ("bought" in note or "sold" in note)
+        filled = bool(note) and ("bought" in note or "sold" in note or "adopted" in note)
         side = action
         strat = "ADX-14 trigger" if name.startswith("adx-") else "DI cross"
         tf = name.split("-")[-1]

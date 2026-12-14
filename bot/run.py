@@ -37,11 +37,11 @@ class Sleeve:
     # Sleeve balances: what this sleeve owns, separate from the account total.
     @property
     def cash(self):
-        return Decimal(self.store.get(f"{self.name}.cash", "0"))
+        return Decimal(self.store.get(f"{self.name}.cash") or "0")
 
     @property
     def btc(self):
-        return Decimal(self.store.get(f"{self.name}.btc", "0"))
+        return Decimal(self.store.get(f"{self.name}.btc") or "0")
 
     def set_balances(self, cash, btc):
         self.store.set(f"{self.name}.cash", str(cash))
@@ -98,6 +98,11 @@ class Sleeve:
                 action, stopped = "SELL", True
                 note = (f"stop: 1h close {close:,.2f} is under {level:,.2f} "
                         f"({self.cfg.stop_pct:.0%} below the {trade['entry_price']:,.2f} entry)")
+        if action == "BUY" and self.store.get(f"{MANUAL}.handover"):
+            adopted = adopt_manual_share(self, client)
+            if adopted:     # the BTC is already held: no order, the sleeve just takes its share over
+                self.store.record_signal(self.name, sig, "BUY", adopted)
+                return sig, action, adopted
         if action and filters_cache.get("price_guard"):
             note, action = f"price guard: {filters_cache['price_guard']}; skipped {action}", None
             stopped = False
@@ -212,6 +217,40 @@ def manual_buy(cfg, client, sleeves, store, usd, maker_only=True, wait_min=30):
         left = m.cash
         note += f"; {left:,.2f} not spent went back to the sleeves"
         _return_part(m, rule, store, left)
+    return note
+
+
+def adopt_manual_share(sleeve, client):
+    """Handover: at a sleeve's buy signal it takes its share of the manual position's BTC (in proportion to the
+    cash it lent) instead of buying, as if it had bought at the current price. Returns a note, or None."""
+    store = sleeve.store
+    lent = store.get(f"{MANUAL}.from") or {}
+    t = store.current_trade(MANUAL)
+    mbtc = Decimal(store.get(f"{MANUAL}.btc") or "0")
+    if sleeve.name not in lent or not t or mbtc <= 0:
+        return None
+    total = sum(lent.values())
+    share = mbtc if len(lent) == 1 else (mbtc * Decimal(str(lent[sleeve.name] / total))).quantize(Decimal("0.00000001"))
+    bid, ask = client.book(sleeve.cfg.symbol)
+    px = float((bid + ask) / 2)
+    store.set(f"{MANUAL}.btc", str(mbtc - share))
+    sleeve.set_balances(sleeve.cash, sleeve.btc + share)
+    if sleeve.mode == "paper":
+        for key, d in ((f"paper.{MANUAL}.base", -share), (f"paper.{sleeve.name}.base", share)):
+            store.set(key, str(Decimal(store.get(key, "0")) + d))
+    lent.pop(sleeve.name)
+    store.set(f"{MANUAL}.from", lent)
+    store.split_close(MANUAL, float(share), px)            # the manual trade's part closes at this price
+    store.open_trade(sleeve.name, px, float(share), float(share) * px)   # the sleeve's trade starts here
+    note = (f"adopted {share} BTC from the manual position at the buy signal (no order: already held, bought by hand "
+            f"at {t['entry_price']:,.0f}); bot entry {px:,.2f}")
+    if not lent:                                            # all handed over: leftover cash to this sleeve, done
+        left = Decimal(store.get(f"{MANUAL}.cash") or "0")
+        sleeve.set_balances(sleeve.cash + left, sleeve.btc)
+        for k in ("cash", "btc", "from", "stop", "handover"):
+            store.set(f"{MANUAL}.{k}", None)
+        note += "; the manual position is fully handed over"
+    log.info("%s: %s", sleeve.name, note)
     return note
 
 
@@ -525,6 +564,15 @@ def main(argv=None):
             print(f"{c['id']:24} {c['name']:24} start ${r['start_usd']:>12,.0f}  now ${r['value']:>12,.2f}  "
                   f"{100 * r['ret']:+6.2f}%  in BTC {100 * r['in_btc']:.0f}%  since {r['inception']}")
         return
+    if cmd == "manual-handover":
+        on = (argv[1].lower() if len(argv) > 1 else "on") != "off"
+        if on and not store.current_trade(MANUAL):
+            raise SystemExit("There's no manual position to hand over.")
+        store.set(f"{MANUAL}.handover", True if on else None)
+        print("Handover on: at each sleeve's next buy signal it takes its share of the manual BTC (no order) and "
+              "then trades it by its rules, selling on its next sell signal. Until then the BTC is just held."
+              if on else "Handover off: the manual position is sold only by hand again.")
+        return
     if cmd == "manual-buy-trigger":
         if len(argv) < 2:
             raise SystemExit("Usage: python -m bot.run manual-buy-trigger <price | off> [all | <dollars>] "
@@ -609,6 +657,10 @@ def main(argv=None):
             print(f"{s.name}: cash {s.cash:.2f}, BTC {s.btc}")
         if store.get(f"{MANUAL}.stop"):
             print(f"manual stop: sells if a 1h candle closes below {store.get(f'{MANUAL}.stop'):,.2f}")
+        lent = store.get(f"{MANUAL}.from") or {}
+        if store.get(f"{MANUAL}.handover"):
+            print(f"handover: on; {len(lent)} sleeve(s) still to take their share at their next buy signal: "
+                  + ", ".join(sorted(lent)))
         for trig in buy_triggers(store):
             rule = "a 5m candle closes above" if trig.get("side", "above") == "above" else "price trades down to"
             print(f"buy trigger: buys {trig['amount']} when {rule} {trig['price']:,.2f}"

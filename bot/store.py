@@ -87,6 +87,22 @@ class Store:
             self.db.execute("UPDATE trades SET exit_time=?, exit_price=?, proceeds_usd=?, ret=? WHERE id=?",
                             (now(), exit_price, proceeds_usd, proceeds_usd / t["cost_usd"] - 1, t["id"]))
 
+    def split_close(self, strategy, qty, exit_price):
+        """Close `qty` of the open trade at `exit_price` as its own closed row; the rest stays open."""
+        t = self.current_trade(strategy)
+        if not t:
+            return
+        if qty >= t["qty"] * 0.999:
+            return self.close_trade(strategy, exit_price, qty * exit_price)
+        cost = t["cost_usd"] * qty / t["qty"]
+        proceeds = qty * exit_price
+        with self.db:
+            self.db.execute("INSERT INTO trades (strategy, entry_time, entry_price, qty, cost_usd, exit_time, exit_price,"
+                            " proceeds_usd, ret) VALUES (?,?,?,?,?,?,?,?,?)",
+                            (strategy, t["entry_time"], t["entry_price"], qty, cost, now(), exit_price, proceeds,
+                             proceeds / cost - 1))
+        self.reduce_trade(strategy, qty)
+
     def reduce_trade(self, strategy, sold_qty):
         """A sell only partly filled: keep the trade open with what's left."""
         t = self.current_trade(strategy)

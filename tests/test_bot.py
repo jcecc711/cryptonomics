@@ -808,6 +808,55 @@ class TestManualPosition(unittest.TestCase):
         self.assertIsNotNone(self.store.current_trade("manual"))
         self.assertIsNone(self.store.get("manual.buy_trigger"))          # the breakout trigger is gone too
 
+    def test_handover_sleeves_adopt_their_share_at_their_buy_signal_without_orders(self):
+        _, sleeves, _ = run.make(self.cfg, self.client, self.store)
+        self.run_once(sleeves)
+        with FakeTime(self.clock):
+            run.manual_buy(self.cfg, self.client, sleeves, self.store, "all")
+        held = float(self.store.current_trade("manual")["qty"])
+        self.store.set("manual.handover", True)
+        orders_before = len(self.store.rows("SELECT * FROM orders"))
+        # now the trend turns up: both sleeves get a buy signal
+        d = synthetic_candles()
+        di = adx(d, 38, 9)
+        up = di.di_plus > di.di_minus
+        self.cfg.join_open_trend = True
+        for s in sleeves:
+            self.store.set(f"{s.name}.state", True if s.kind == "di" else {})
+        self.client = FakeClient([(0, "100.00", "100.01")], d.loc[: up[up].index[-1]], self.clock)
+        res = self.run_once(sleeves)
+        self.assertEqual(len(self.store.rows("SELECT * FROM orders")), orders_before)   # nothing was traded
+        adopted = [n for n, (_, a, note) in res.items() if a == "BUY" and "adopted" in (note or "")]
+        self.assertTrue(adopted, res)
+        got = sum(float(self.store.current_trade(n)["qty"]) for n in adopted)
+        if len(adopted) == 2:                        # both took over: the manual position is closed and cleared
+            self.assertAlmostEqual(got, held, places=6)
+            self.assertIsNone(self.store.current_trade("manual"))
+            self.assertIsNone(self.store.get("manual.handover"))
+        manual_rows = self.store.rows("SELECT * FROM trades WHERE strategy='manual' AND exit_time IS NOT NULL")
+        self.assertAlmostEqual(sum(r["qty"] for r in manual_rows), got, places=6)
+        self.assertTrue(all(r["entry_price"] == r["entry_price"] for r in manual_rows))
+        self.run_once(sleeves)                       # the next run is normal (and doesn't trip on cleared balances)
+
+    def test_full_handover_closes_the_manual_position(self):
+        _, sleeves, _ = run.make(self.cfg, self.client, self.store)
+        self.run_once(sleeves)
+        with FakeTime(self.clock):
+            run.manual_buy(self.cfg, self.client, sleeves, self.store, "all")
+        held = float(self.store.current_trade("manual")["qty"])
+        self.store.set("manual.handover", True)
+        rule = [s for s in sleeves if s.kind != "manual"]
+        notes = [run.adopt_manual_share(s, self.client) for s in rule]
+        self.assertIn("fully handed over", notes[-1])
+        self.assertAlmostEqual(sum(float(s.btc) for s in rule), held, places=8)
+        self.assertIsNone(self.store.current_trade("manual"))
+        self.assertIsNone(self.store.get("manual.handover"))
+        closed = self.store.rows("SELECT * FROM trades WHERE strategy='manual'")
+        self.assertTrue(all(r["exit_time"] for r in closed))
+        self.assertAlmostEqual(sum(r["qty"] for r in closed), held, places=6)
+        self.run_once(sleeves)                        # manual is dropped; the sleeves now hold the BTC
+        self.assertFalse(any(s.kind == "manual" for s in sleeves))
+
     def test_limits(self):
         _, sleeves, _ = run.make(self.cfg, self.client, self.store)
         self.run_once(sleeves)

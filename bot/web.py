@@ -295,6 +295,7 @@ def status(cfg, store, lock):
             sleeves.append({
                 "stop": store.get("manual.stop") if kind == "manual" else None,
                 "buy_trigger": store.get("manual.buy_trigger") if kind == "manual" else None,
+                "handover": sorted((store.get("manual.from") or {}).keys()) if kind == "manual" and store.get("manual.handover") else None,
                 # balances right now (the equity snapshots are hourly; a manual buy moves cash in between)
                 "balance": {"cash": float(cash), "btc": float(btc or 0)} if cash is not None else None,
                 "cash_since": since,
