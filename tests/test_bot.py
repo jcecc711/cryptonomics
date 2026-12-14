@@ -1385,7 +1385,7 @@ class TestDashboard(unittest.TestCase):
     def test_pump_scanner_endpoint(self):
         url = self.serve()
         self.assertIn("isn't running", self.get(url + "/api/pumps", expect=503)["error"])
-        self.assertIn(b"Pump scanner", self.get(url + "/"))
+        self.assertNotIn(b"Pump scanner", self.get(url + "/"))   # retired from the dashboard: fees eat the edge
 
     def test_status_lists_both_strategies(self):
         cfg = make_cfg(self.tmp.name, timeframes=("4h", "1d"), strategies=("di", "adx"))

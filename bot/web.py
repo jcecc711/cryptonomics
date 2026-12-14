@@ -528,6 +528,6 @@ def make_server(cfg, port=None, client=None, scanner=None):
 
 
 def serve(cfg):
-    srv = make_server(cfg, scanner=True)
+    srv = make_server(cfg)
     print(f"Dashboard on http://{cfg.dashboard_host}:{srv.server_address[1]}  ({cfg.mode} mode)")
     srv.serve_forever()

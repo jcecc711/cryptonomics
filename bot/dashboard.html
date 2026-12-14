@@ -104,16 +104,6 @@ main { min-width: 0; padding: 20px 24px 64px; }
 .gauge .bar i { display: block; height: 100%; background: var(--up); border-radius: 999px 0 0 999px; transition: width .4s; }
 .gauge .lbl { display: flex; justify-content: space-between; font-size: 12px; margin-top: 4px; font-variant-numeric: tabular-nums; }
 .note { color: var(--muted); font-size: 12.5px; margin-top: 8px; }
-.bub-wrap { position: relative; height: min(68vh, 720px); min-height: 380px; border-radius: 12px; overflow: hidden; background: #0b0d12; }
-.bub-wrap canvas { width: 100%; height: 100%; display: block; cursor: pointer; }
-.bub-tip { position: absolute; pointer-events: none; background: rgba(15,17,23,.94); color: #e8eaf0; border: 1px solid #2a3040;
-  border-radius: 10px; padding: 8px 10px; font-size: 12.5px; line-height: 1.5; min-width: 180px; z-index: 2; font-variant-numeric: tabular-nums; }
-.bub-tip b { font-size: 14px; }
-.pump-stats { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 10px 0 4px; font-size: 13px; }
-.pump-stats b { font-variant-numeric: tabular-nums; }
-.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700; }
-.pill.buy { background: color-mix(in srgb, var(--good) 18%, transparent); color: var(--good); }
-.pill.sell { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }
 .good { color: var(--good); } .bad { color: var(--bad); } .muted { color: var(--muted); }
 .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .stat { background: var(--panel-2); border-radius: 10px; padding: 10px 12px; }
@@ -318,7 +308,6 @@ td.num, th.num { text-align: right; }
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
-  <symbol id="i-bubbles" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="14" r="5"/><circle cx="17" cy="7" r="3.5"/><circle cx="18" cy="17.5" r="2.5"/></symbol>
   <symbol id="i-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
   <symbol id="i-chart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/></symbol>
   <symbol id="i-star" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></symbol>
@@ -356,7 +345,6 @@ td.num, th.num { text-align: right; }
       <button data-view="overview"><svg><use href="#i-grid"/></svg>Overview</button>
       <button data-view="charts"><svg><use href="#i-chart"/></svg>Charts</button>
       <button data-view="watchlist"><svg><use href="#i-star"/></svg>Watchlist</button>
-      <button data-view="pumps"><svg><use href="#i-bubbles"/></svg>Pump scanner</button>
       <button data-view="trades"><svg><use href="#i-receipt"/></svg>Trades</button>
       <button data-view="clients"><svg><use href="#i-users"/></svg>Clients</button>
       <button data-view="activity"><svg><use href="#i-pulse"/></svg>Activity</button>
@@ -491,30 +479,6 @@ td.num, th.num { text-align: right; }
       </div>
     </section>
 
-    <!-- PUMP SCANNER -->
-    <section class="view" id="v-pumps">
-      <div class="panel topline" style="margin-bottom:16px">
-        <div class="phead">
-          <h2><span class="ic" style="background:linear-gradient(135deg,#12a150,#e5484d)"><svg><use href="#i-bubbles"/></svg></span>Coinbase pump scanner <span class="tag stock">PAPER</span></h2>
-          <div class="act">
-            <div class="seg" id="pb-color" title="What the colors show"><button data-c="signal">Buying pressure</button><button data-c="1h">1h</button><button data-c="24h">24h</button></div>
-            <div class="seg" id="pb-size" title="Bubble size"><button data-s="move">Size: move</button><button data-s="vol">Size: volume</button></div>
-            <span class="muted" id="pb-asof"></span>
-            <button class="iconbtn" id="pb-refresh" title="Refresh"><svg><use href="#i-refresh"/></svg></button>
-          </div>
-        </div>
-        <div class="bub-wrap" id="pb-wrap"><canvas id="pb-canvas"></canvas><div class="bub-tip" id="pb-tip" hidden></div></div>
-        <div class="pump-stats" id="pb-stats"></div>
-      </div>
-      <div class="grid2">
-        <div class="panel"><div class="phead"><h2><span class="ic" style="background:var(--g1)"><svg><use href="#i-trend"/></svg></span>Open (paper)</h2></div>
-          <div class="table-wrap" id="pb-open"></div></div>
-        <div class="panel"><div class="phead"><h2><span class="ic" style="background:var(--g4)"><svg><use href="#i-receipt"/></svg></span>Closed (paper, after fees)</h2></div>
-          <div class="table-wrap" id="pb-closed"></div></div>
-      </div>
-      <p class="note" id="pb-note"></p>
-    </section>
-
     <!-- TRADES -->
     <section class="view" id="v-clients">
       <div class="panel topline">
@@ -621,7 +585,6 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
 /* ---------------- navigation ---------------- */
 const TITLES = {overview: ["Overview", "BTC · DI crossover · 4h · 8h · 12h · 1d"], charts: ["Charts", "Candles, indicators and drawing tools"],
   watchlist: ["Watchlist", "Coins on Binance.US and US stocks, read with the bot's DI rule"],
-  pumps: ["Pump scanner", "Every liquid Coinbase USD coin, scored by buying pressure on 5-minute candles"],
   clients: ["Clients", "Separately managed simulated accounts and their investor portals"], trades: ["Trades", "Every trade the bot has made"],
   activity: ["Activity", "Signals and orders"], settings: ["Settings", "Bot configuration and this device"]};
 let view = "overview";
@@ -635,7 +598,6 @@ function show(v) {
   if (v === "charts") Charts.ensure();
   if (v === "watchlist") Watch.load();
   if (v === "clients") Clients.load();
-  Pumps.active(v === "pumps");
   if (v === "overview") Equity.ensure();
 }
 $$(".nav button").forEach(b => b.onclick = () => show(b.dataset.view));
@@ -1757,161 +1719,6 @@ const Wallet = (() => {
   return {load};
 })();
 
-
-/* ---------------- pump scanner: Coinbase bubble map with paper BUY / SELL signals ---------------- */
-const Pumps = (() => {
-  const cv = $("#pb-canvas"), tip = $("#pb-tip"), wrap = $("#pb-wrap");
-  let data = null, nodes = new Map(), on = false, timer = null, raf = null, hover = null;
-  let colorBy = store.get("pb-color", "signal"), sizeBy = store.get("pb-size", "move");
-  const seg = (sel, key, val) => $$(sel + " button").forEach(b => b.setAttribute("aria-pressed", b.dataset[key] === val));
-  seg("#pb-color", "c", colorBy); seg("#pb-size", "s", sizeBy);
-  $$("#pb-color button").forEach(b => b.onclick = () => { colorBy = b.dataset.c; store.set("pb-color", colorBy); seg("#pb-color", "c", colorBy); layout(); });
-  $$("#pb-size button").forEach(b => b.onclick = () => { sizeBy = b.dataset.s; store.set("pb-size", sizeBy); seg("#pb-size", "s", sizeBy); layout(); });
-  $("#pb-refresh").onclick = load;
-
-  const val = b => colorBy === "1h" ? b.rise_1h : colorBy === "24h" ? b.change_24h : b.pressure;
-  function color(b) {   // green = buying / up, red = selling / down; brightness = strength
-    if (b.signal === "BUY") return [18, 200, 90];
-    if (b.signal === "SELL") return [235, 60, 70];
-    const v = val(b);
-    if (v == null) return [90, 96, 110];
-    const k = colorBy === "signal" ? Math.min(1, Math.abs(v) * (b.surge >= 1.5 ? 1.6 : 0.8)) : Math.min(1, Math.abs(v) / (colorBy === "1h" ? 0.05 : 0.15));
-    const [r, g, bl] = v >= 0 ? [18, 170, 80] : [220, 60, 70];
-    return [r, g, bl].map(c => Math.round(60 + (c - 60) * (0.25 + 0.75 * k)));
-  }
-  function weight(b) {
-    if (sizeBy === "vol") return Math.sqrt(b.usd_24h);
-    const v = colorBy === "signal" ? (b.rise_1h ?? 0) * 3 : val(b) ?? 0;
-    return 0.004 + Math.abs(v) + (b.signal ? 0.05 : 0);
-  }
-  // vertical place: +1 = top (pumping), -1 = bottom (dumping), 0 = on the equator
-  function level(b) {
-    if (b.signal === "BUY") return Math.max(0.55, level({...b, signal: null}));
-    if (b.signal === "SELL") return Math.min(-0.3, level({...b, signal: null}));
-    const v = val(b);
-    if (v == null) return 0;
-    if (colorBy === "signal") return Math.max(-1, Math.min(1, v * Math.min(1, 0.35 + (b.surge || 0) / 3)));
-    return Math.tanh(v / (colorBy === "1h" ? 0.03 : 0.1));
-  }
-  function layout() {
-    if (!data) return;
-    const W = wrap.clientWidth, H = wrap.clientHeight, area = W * H * 0.55;
-    const list = data.bubbles.slice().sort((a, b) => weight(b) - weight(a)).slice(0, 150);
-    const tot = list.reduce((a, b) => a + weight(b), 0) || 1;
-    const keep = new Map();
-    for (const b of list) {
-      const r = Math.max(12, Math.min(Math.min(W, H) * 0.2, Math.sqrt(area * weight(b) / tot / Math.PI)));
-      const n = nodes.get(b.id) || {x: W / 2 + (Math.random() - .5) * W * .8, y: H / 2 + (Math.random() - .5) * H * .8, vx: 0, vy: 0, r};
-      n.b = b; n.tr = r; n.lvl = level(b); keep.set(b.id, n);
-    }
-    nodes = keep;
-    if (!raf) raf = requestAnimationFrame(step);
-  }
-  function step() {
-    raf = null;
-    if (!on) return;
-    const W = wrap.clientWidth, H = wrap.clientHeight, dpr = devicePixelRatio || 1;
-    if (cv.width !== W * dpr || cv.height !== H * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
-    const ns = [...nodes.values()];
-    for (const n of ns) {
-      n.r += (n.tr - n.r) * 0.15;
-      const ty = H / 2 - n.lvl * (H / 2 - n.r - 8);
-      n.vx += (W / 2 - n.x) * 0.0004; n.vy += (ty - n.y) * 0.012;
-    }
-    for (let i = 0; i < ns.length; i++) for (let j = i + 1; j < ns.length; j++) {
-      const a = ns[i], b = ns[j], dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 0.01, m = a.r + b.r + 2;
-      if (d < m) { const f = (m - d) / d * 0.25; a.vx -= dx * f; a.vy -= dy * f; b.vx += dx * f; b.vy += dy * f; }
-    }
-    for (const n of ns) {
-      n.vx *= 0.82; n.vy *= 0.82; n.x += n.vx; n.y += n.vy;
-      n.x = Math.max(n.r, Math.min(W - n.r, n.x)); n.y = Math.max(n.r, Math.min(H - n.r, n.y));
-    }
-    const g = cv.getContext("2d");
-    g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-    const t = performance.now() / 1000;
-    const top = g.createLinearGradient(0, 0, 0, H);           // green sky, red floor, the equator between
-    top.addColorStop(0, "rgba(18,161,80,0.16)"); top.addColorStop(0.5, "rgba(0,0,0,0)"); top.addColorStop(1, "rgba(229,72,77,0.16)");
-    g.fillStyle = top; g.fillRect(0, 0, W, H);
-    g.setLineDash([6, 6]); g.strokeStyle = "rgba(255,255,255,0.35)"; g.lineWidth = 1;
-    g.beginPath(); g.moveTo(0, H / 2); g.lineTo(W, H / 2); g.stroke(); g.setLineDash([]);
-    g.font = "700 12px -apple-system, Segoe UI, sans-serif"; g.textAlign = "left"; g.textBaseline = "top";
-    const what = colorBy === "signal" ? "buying pressure" : colorBy === "1h" ? "1h change" : "24h change";
-    g.fillStyle = "rgba(60,220,120,0.9)"; g.fillText("▲ PUMPING · " + what, 12, 10);
-    g.textBaseline = "bottom"; g.fillStyle = "rgba(240,90,95,0.9)"; g.fillText("▼ DUMPING", 12, H - 10);
-    for (const n of ns) {
-      const [r, gg, b] = color(n.b), sig = n.b.signal;
-      const grad = g.createRadialGradient(n.x, n.y, n.r * 0.55, n.x, n.y, n.r);
-      grad.addColorStop(0, `rgba(${r},${gg},${b},0.10)`); grad.addColorStop(1, `rgba(${r},${gg},${b},0.75)`);
-      g.beginPath(); g.arc(n.x, n.y, n.r, 0, Math.PI * 2); g.fillStyle = grad; g.fill();
-      g.lineWidth = sig ? 3 + Math.sin(t * 4) * 1.5 : n === hover ? 2.5 : 1.5;
-      g.strokeStyle = `rgba(${r},${gg},${b},${sig ? 1 : 0.9})`;
-      if (sig) { g.shadowColor = `rgb(${r},${gg},${b})`; g.shadowBlur = 18; }
-      g.stroke(); g.shadowBlur = 0;
-      if (n.r < 14) continue;
-      g.fillStyle = "#fff"; g.textAlign = "center"; g.textBaseline = "middle";
-      const fs = Math.max(9, Math.min(34, n.r * 0.42));
-      g.font = `700 ${fs}px -apple-system, Segoe UI, sans-serif`;
-      g.fillText(n.b.base, n.x, n.y - (n.r > 24 ? fs * 0.45 : 0));
-      if (n.r > 24) {
-        g.font = `600 ${fs * 0.62}px -apple-system, Segoe UI, sans-serif`;
-        const v = sig === "BUY" ? "BUY " + pct(n.b.pnl, 1) : sig === "SELL" ? "SELL " + pct(n.b.pnl, 1)
-          : colorBy === "signal" ? pct(n.b.rise_1h, 1) + " 1h" : pct(val(n.b), 1);
-        g.fillText(v, n.x, n.y + fs * 0.55);
-      }
-    }
-    raf = requestAnimationFrame(step);
-  }
-  cv.onmousemove = e => {
-    const rc = cv.getBoundingClientRect(), x = e.clientX - rc.left, y = e.clientY - rc.top;
-    hover = [...nodes.values()].find(n => Math.hypot(n.x - x, n.y - y) < n.r) || null;
-    if (!hover) { tip.hidden = true; return; }
-    const b = hover.b;
-    tip.innerHTML = `<b>${esc(b.base)}</b> ${b.signal ? `<span class="pill ${b.signal.toLowerCase()}">${b.signal}</span>` : ""}<br>
-      ${price(b.price)} · 24h ${pct(b.change_24h, 1)} · 1h ${pct(b.rise_1h, 1)}<br>
-      Buying pressure (30m): <b>${b.pressure == null ? "–" : (b.pressure * 100).toFixed(0)}</b> (15m ${b.pressure_15m == null ? "–" : (b.pressure_15m * 100).toFixed(0)})<br>
-      Volume vs usual hour: <b>${b.surge == null ? "–" : b.surge.toFixed(1) + "×"}</b> · 24h ${big(b.usd_24h)}
-      ${b.pnl != null ? `<br>Paper trade: <b class="${cls(b.pnl)}">${pct(b.pnl, 1)}</b>` : ""}`;
-    tip.hidden = false;
-    tip.style.left = Math.min(x + 14, rc.width - tip.offsetWidth - 6) + "px";
-    tip.style.top = Math.min(y + 14, rc.height - tip.offsetHeight - 6) + "px";
-  };
-  cv.onmouseleave = () => { hover = null; tip.hidden = true; };
-  cv.onclick = () => { if (hover) window.open("https://www.coinbase.com/advanced-trade/spot/" + encodeURIComponent(hover.b.id), "_blank", "noopener"); };
-
-  function tables() {
-    const d = data, ago = s => hms(Date.now() / 1000 - s).replace(/ \d+s$/, "") + " ago";
-    $("#pb-open").innerHTML = d.open.length ? `<table><thead><tr><th>Coin</th><th>Bought</th><th class="num">Entry</th><th class="num">Now</th><th class="num">P/L (before fees)</th></tr></thead><tbody>` +
-      d.open.map(o => `<tr><td><b>${esc(o.coin.replace("-USD", ""))}</b></td><td>${ago(o.time)}</td><td class="num">${price(o.entry)}</td>
-        <td class="num">${price(o.price)}</td><td class="num ${cls(o.price / o.entry - 1)}">${o.price ? pct(o.price / o.entry - 1, 1) : "–"}</td></tr>`).join("") + "</tbody></table>"
-      : '<div class="empty">No open signals. A coin gets a BUY when its volume surges and buyers are in control.</div>';
-    $("#pb-closed").innerHTML = d.closed.length ? `<table><thead><tr><th>Coin</th><th>Sold</th><th class="num">Held</th><th class="num">Net</th><th>Why</th></tr></thead><tbody>` +
-      d.closed.map(c => `<tr><td><b>${esc(c.coin.replace("-USD", ""))}</b></td><td>${ago(c.exit_time)}</td><td class="num">${hms(c.exit_time - c.entry_time).replace(/ \d+s$/, "")}</td>
-        <td class="num ${cls(c.net)}">${pct(c.net, 1)}</td><td class="muted">${esc(c.why)}</td></tr>`).join("") + "</tbody></table>"
-      : '<div class="empty">No closed paper trades yet.</div>';
-    const st = d.stats, r = d.rules;
-    $("#pb-stats").innerHTML = `<span>Coins watched <b>${d.bubbles.length}</b></span><span>BUY now <b class="good">${d.open.length}</b></span>
-      <span>Paper trades <b>${st.trades}</b></span><span>Won <b>${st.trades ? Math.round(100 * st.wins / st.trades) + "%" : "–"}</b></span>
-      <span>Avg per trade <b class="${cls(st.avg_net)}">${pct(st.avg_net, 2)}</b></span><span>All trades compounded <b class="${cls(st.total_net)}">${pct(st.total_net, 1)}</b></span>
-      ${d.error ? `<span class="bad">Coinbase: ${esc(d.error)}</span>` : ""}`;
-    $("#pb-asof").textContent = d.updated ? "updated " + new Date(d.updated * 1000).toLocaleTimeString() : "first scan running…";
-    $("#pb-note").innerHTML = `BUY when a coin's last hour has at least ${r.surge}× its usual hourly volume, buying pressure over 30 minutes is at least ${Math.round(r.pressure_in * 100)}
-      and it is up ${pct(r.rise, 0)} in the hour. SELL when 15-minute buying pressure drops below ${Math.round(r.pressure_out * 100)} (buyers fading), it falls ${pct(r.trail, 0).replace("+", "")} from its high, or after ${r.max_hold_min / 60}h.
-      Buying pressure (−100 to +100) is estimated from where each 5-minute candle closes in its range, weighted by volume; Coinbase's public candles don't say which side traded.
-      Only coins with at least ${big(r.min_usd_24h)} traded in 24h are watched; the whole list is rescanned every 2 minutes. Paper only: nothing is bought.
-      Net results take off ${pct(d.fee, 1).replace("+", "")} per side, Coinbase's taker fee at the lowest tier. Click a bubble to open it on Coinbase.`;
-  }
-  async function load() {
-    try { data = await api("api/pumps"); layout(); tables(); }
-    catch (e) { $("#pb-stats").innerHTML = `<span class="bad">Couldn't load the scanner: ${esc(e.message)}</span>`; }
-  }
-  function active(v) {
-    on = v;
-    clearInterval(timer);
-    if (v) { load(); timer = setInterval(load, 30000); if (!raf) raf = requestAnimationFrame(step); }
-  }
-  addEventListener("resize", () => on && layout());
-  return {active};
-})();
 
 /* ---------------- clients: separately managed accounts (admin view) ---------------- */
 const Clients = (() => {
