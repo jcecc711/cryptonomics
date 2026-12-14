@@ -53,8 +53,8 @@ class Sleeve:
 
     def evaluate(self, candles):
         if self.kind == "adx":
-            return strategy.evaluate_adx(candles, self.cfg.di_len, self.cfg.adx_smoothing, self.cfg.adx_level)
-        return strategy.evaluate(candles, self.cfg.di_len, self.cfg.adx_smoothing)
+            return strategy.evaluate_adx(candles, self.cfg.di_for(self.tf), self.cfg.adx_smoothing, self.cfg.adx_level)
+        return strategy.evaluate(candles, self.cfg.di_for(self.tf), self.cfg.adx_smoothing)
 
     def summary(self, sig, trade, price):
         return (strategy.summary_adx if self.kind == "adx" else strategy.summary)(sig, trade, price)

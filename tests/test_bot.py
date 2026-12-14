@@ -134,6 +134,25 @@ class TestSigning(unittest.TestCase):
         self.assertFalse(BinanceError(400, -2010, "Account has insufficient balance").would_take)
 
 
+class TestDiLengthPerTimeframe(unittest.TestCase):
+    def test_parse_and_sleeve_uses_its_timeframe_length(self):
+        from bot import config, run
+        self.assertEqual(config._tf_ints("12h:21, 1d:30"), {"12h": 21, "1d": 30})
+        self.assertEqual(config._tf_ints(""), {})
+        with self.assertRaises(SystemExit):
+            config._tf_ints("12h")
+        seen = []
+        orig = run.strategy.evaluate
+        run.strategy.evaluate = lambda c, n, sm: seen.append(n)
+        try:
+            cfg = config.Config()
+            for tf in ("4h", "12h"):
+                run.Sleeve(tf, 0.25, "paper", None, None, cfg, tf=tf).evaluate(None)
+        finally:
+            run.strategy.evaluate = orig
+        self.assertEqual(seen, [38, 21])
+
+
 class TestSettingsFile(unittest.TestCase):
     def test_inline_comments_and_quotes(self):
         from bot.config import parse_dotenv
@@ -162,6 +181,8 @@ class TestSettingsFile(unittest.TestCase):
         self.assertEqual(cfg.max_order_usd, 1_000_000)
         self.assertEqual(cfg.maker_timeout_min, 10)
         self.assertEqual(cfg.strategies, ("di",))
+        self.assertEqual(cfg.di_len_tf, {"12h": 21})
+        self.assertEqual([cfg.di_for(t) for t in ("4h", "8h", "12h", "1d")], [38, 38, 21, 38])
         self.assertEqual(cfg.bear_filter, "halving")
         self.assertEqual(cfg.adx_level, 14)
 
@@ -1110,7 +1131,7 @@ class TestEnsemble(unittest.TestCase):
         # daily candles come first (for the regime check) and the 1d sleeve reuses them
         self.assertEqual(seen, ["1d", "4h", "8h", "12h"])
         for tf, (sig, action, _) in results.items():
-            di = adx(candles[tf], 38, 9).iloc[-1]
+            di = adx(candles[tf], self.cfg.di_for(tf), 9).iloc[-1]
             self.assertEqual(sig["readings"]["di_plus"], round(float(di.di_plus), 2))
             if action == "BUY":  # each sleeve spends only its own quarter (less at most a taker fee)
                 row = self.store.rows("SELECT * FROM equity WHERE strategy=?", tf)[-1]

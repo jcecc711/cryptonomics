@@ -176,13 +176,13 @@ def analyse_stock(symbol, di_len=38, adx_smoothing=9):
     return _cache.get(("analysis", "stock", symbol), 600, load)
 
 
-def analyse(client, symbol, di_len=38, adx_smoothing=9):
+def analyse(client, symbol, di_len=38, adx_smoothing=9, di_len_tf=None):
     """The bot's DI read on each timeframe, plus a few context numbers."""
     def load():
         out = {"tfs": {}}
         for tf in ANALYSIS_TFS:
             k = client.klines(symbol, tf, limit=400)
-            out["tfs"][tf] = _di_read(k, di_len, adx_smoothing)
+            out["tfs"][tf] = _di_read(k, (di_len_tf or {}).get(tf, di_len), adx_smoothing)
             if tf == "4h":
                 out["spark"] = [_num(x, 8) for x in k.close.tail(42)]   # last 7 days
             if tf == "1d":
@@ -218,7 +218,7 @@ def watchlist(cfg, store, client, lock):
                "volume": _num(t.get("quoteVolume"), 0), "high": _num(t.get("highPrice"), 8),
                "low": _num(t.get("lowPrice"), 8), "bot": s == cfg.symbol, "kind": "crypto"}
         try:
-            row.update(analyse(client, s, cfg.di_len, cfg.adx_smoothing))
+            row.update(analyse(client, s, cfg.di_len, cfg.adx_smoothing, cfg.di_len_tf))
         except Exception as e:  # one bad symbol shouldn't break the list
             row["error"] = str(e)
         return row
@@ -325,7 +325,7 @@ def status(cfg, store, lock):
             "settings": {"mode": cfg.mode, "symbol": cfg.symbol, "timeframes": list(cfg.timeframes),
                          "strategies": list(cfg.strategies), "adx_level": cfg.adx_level,
                          "bear_filter": cfg.bear_filter, "stop_pct": cfg.stop_pct, "price_guard": cfg.price_guard,
-                         "di_len": cfg.di_len, "adx_smoothing": cfg.adx_smoothing,
+                         "di_len": cfg.di_len, "di_len_tf": cfg.di_len_tf, "adx_smoothing": cfg.adx_smoothing,
                          "join_open_trend": cfg.join_open_trend, "max_order_usd": cfg.max_order_usd,
                          "maker_timeout_min": cfg.maker_timeout_min, "taker_fallback": cfg.taker_fallback,
                          "max_slippage": cfg.max_slippage, "paper_start_usd": cfg.paper_start_usd,

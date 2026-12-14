@@ -908,7 +908,7 @@ function renderSettings() {
   const c = S.status.settings;
   const rows = [["Mode", c.mode === "live" ? "Live (real money)" : "Paper (practice)"], ["Pair", c.symbol], ["Timeframes", c.timeframes.join(", ")],
     ["Strategies", (c.strategies || ["di"]).map(k => k === "adx" ? `ADX-${c.adx_level} trigger` : "DI crossover").join(" + ") + ", equal shares"],
-    ["Indicator settings", `DI length ${c.di_len}, ADX smoothing ${c.adx_smoothing}`],
+    ["Indicator settings", `DI length ${c.di_len}${Object.entries(c.di_len_tf || {}).map(([t, n]) => ` (${t}: ${n})`).join("")}, ADX smoothing ${c.adx_smoothing}`],
     ["Bear filter", c.bear_filter === "halving" ? "On: no longs in the halving-cycle bear window (days 540–910)" : "Off"], ["Join a trend already running", c.join_open_trend ? "Yes" : "No, wait for a fresh cross"],
     ["Max order per sleeve", usd(c.max_order_usd)], ["Maker order patience", c.maker_timeout_min + " min, then " + (c.taker_fallback ? "cross the spread (max " + (c.max_slippage * 100).toFixed(1) + "%)" : "give up")],
     ["Paper starting balance", usd(c.paper_start_usd)], ["Dashboard password", c.password_set ? "Set" : "Not set"], ["Kill switch", S.status.kill_switch ? "ON: no new orders" : "Off"]];
@@ -989,7 +989,7 @@ const Charts = (() => {
       const wrap = document.createElement("div");
       wrap.className = "pane" + (p.id === "main" ? "" : " sub"); wrap.dataset.id = p.id;
       if (heights[p.id]) wrap.style.height = heights[p.id] + "px";
-      if (p.id !== "main") wrap.innerHTML = `<div class="plabel"><span>${PANES[p.id]}</span><span class="vals"></span><button title="Remove" data-rm="${p.id}">×</button></div>`;
+      if (p.id !== "main") wrap.innerHTML = `<div class="plabel"><span>${p.id === "dmi" ? `DI+ / DI- / ADX (${diLen()})` : PANES[p.id]}</span><span class="vals"></span><button title="Remove" data-rm="${p.id}">×</button></div>`;
       box.appendChild(wrap);
       const grip = document.createElement("div"); grip.className = "grip"; grip.title = "Drag to resize"; box.appendChild(grip);
       gripHandler(grip, wrap, p.id);
@@ -1073,7 +1073,7 @@ const Charts = (() => {
     if (inds.has("vol")) out.main.vol = b.map(x => ({time: x.t, value: x.v, color: x.c >= x.o ? "rgba(18,161,80,.35)" : "rgba(229,72,77,.35)"}));
     if (inds.has("bb")) { const m = Ind.sma(c, 20), sd = Ind.std(c, 20); out.main.bbm = pts(m); out.main.bbu = pts(m.map((x, i) => x == null ? null : x + 2 * sd[i])); out.main.bbl = pts(m.map((x, i) => x == null ? null : x - 2 * sd[i])); }
     Object.entries(MA_SET).forEach(([n, [f, len]]) => { if (inds.has(n)) { const a = f === "ema" ? Ind.ema(c, len) : Ind.sma(c, len); out.main[n] = pts(a); } });
-    if (inds.has("dmi")) { const d = Ind.dmi(h, l, c, 38, 9); out.sub.dmi = {p: pts(d.p), m: pts(d.m), adx: pts(d.adx)};
+    if (inds.has("dmi")) { const d = Ind.dmi(h, l, c, diLen(), 9); out.sub.dmi = {p: pts(d.p), m: pts(d.m), adx: pts(d.adx)};
       if (test.dmi.on) { const e = Ind.dmi(h, l, c, test.dmi.n, test.dmi.sm); Object.assign(out.sub.dmi, {tp: pts(e.p), tm: pts(e.m), tadx: pts(e.adx)}); } }
     test.lines.forEach((x, i) => { if (x.on) out.main["T" + i] = pts(x.f === "ema" ? Ind.ema(c, x.n) : Ind.sma(c, x.n)); });
     if (inds.has("rsi")) out.sub.rsi = {r: pts(Ind.rsi(c))};
@@ -1155,10 +1155,12 @@ const Charts = (() => {
 
   // What the rules say on this chart's timeframe: the DI sleeve's buys, the ADX sleeve's buys and the shared
   // sell, on closed candles, whether or not a trade happened (e.g. while the cash was lent to a manual buy).
+  // the bot's DI length on this chart's timeframe (12h uses its own, see Settings)
+  const diLen = () => { const c = (S.status && S.status.settings) || {}; return (c.di_len_tf || {})[st.tf] || c.di_len || 38; };
   function strategySignals() {
     const b = st.bars, n = b.length - 1;            // the last candle is still forming
     if (n < 120) return [];
-    const d = Ind.dmi(b.map(x => x.h), b.map(x => x.l), b.map(x => x.c), 38, 9), out = [];
+    const d = Ind.dmi(b.map(x => x.h), b.map(x => x.l), b.map(x => x.c), diLen(), 9), out = [];
     for (let i = 100; i < n; i++) {                  // skip the indicator warm-up
       const up = d.p[i] > d.m[i], was = d.p[i - 1] > d.m[i - 1];
       if (up && !was) out.push({time: b[i].t, position: "belowBar", color: "#0ca678", shape: "circle", text: "Enter"});
@@ -1348,12 +1350,12 @@ const Charts = (() => {
   let crossCache = {key: "", v: null};
   function crossLines() {
     const b = st.bars, n = b.length - 1;                      // closed candles: 0 .. n-1
-    const key = [st.sym, st.tf, n, b.length ? b[0].t : 0, b.length ? b[n].c : 0].join("|");
+    const key = [st.sym, st.tf, diLen(), n, b.length ? b[0].t : 0, b.length ? b[n].c : 0].join("|");
     if (crossCache.key === key) return crossCache.v;
     const segs = [], breaks = [];
     let side = null, hull = [], cur = null;
     if (n > 120) {
-      const d = Ind.dmi(b.map(x => x.h), b.map(x => x.l), b.map(x => x.c), 38, 9);
+      const d = Ind.dmi(b.map(x => x.h), b.map(x => x.l), b.map(x => x.c), diLen(), 9);
       const top = b.map(x => Math.max(x.o, x.c)), bot = b.map(x => Math.min(x.o, x.c));
       const turn = (o, a, q) => (a[0] - o[0]) * (q[1] - o[1]) - (a[1] - o[1]) * (q[0] - o[0]);
       const close = i => { if (cur) { cur.end = i; segs.push(cur); cur = null; } };

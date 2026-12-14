@@ -30,6 +30,18 @@ def load_dotenv(path=ROOT / ".env"):
             os.environ.setdefault(k, v)
 
 
+def _tf_ints(text):
+    """'12h:21, 1d:30' -> {'12h': 21, '1d': 30}"""
+    out = {}
+    for part in text.split(","):
+        if part.strip():
+            tf, _, n = part.partition(":")
+            if not n.strip().isdigit():
+                raise SystemExit(f"BOT_DI_LEN_TF entries look like 12h:21, got {part.strip()!r}")
+            out[tf.strip()] = int(n)
+    return out
+
+
 def _bool(name, default):
     return os.environ.get(name, str(default)).strip().lower() in ("1", "true", "yes", "on")
 
@@ -41,7 +53,13 @@ class Config:
     base_asset: str = "BTC"
     quote_asset: str = "USDT"
     di_len: int = 38
+    # per-timeframe DI length overrides; 12h uses 21 (Dec 2026: beat 38 on 12h in 2017-20 and 2021-25, tied
+    # the last 12 months; shorter lengths lose on 4h / 8h). BOT_DI_LEN_TF="12h:21", empty for none.
+    di_len_tf: dict = field(default_factory=lambda: {"12h": 21})
     adx_smoothing: int = 9
+
+    def di_for(self, tf):
+        return self.di_len_tf.get(tf, self.di_len)
 
     # The ensemble: each strategy runs on each of these timeframes, every
     # (strategy, timeframe) pair trading an equal share of the money ("sleeve").
@@ -117,6 +135,7 @@ def load():
         base_asset=e("BOT_BASE", "BTC"),
         quote_asset=e("BOT_QUOTE", "USDT"),
         di_len=int(e("BOT_DI_LEN", 38)),
+        di_len_tf=_tf_ints(e("BOT_DI_LEN_TF", "12h:21")),
         adx_smoothing=int(e("BOT_ADX_SMOOTHING", 9)),
         timeframes=tuple(t.strip() for t in e("BOT_TIMEFRAMES", "4h,8h,12h,1d").split(",") if t.strip()),
         strategies=tuple(t.strip().lower() for t in e("BOT_STRATEGIES", "di").split(",") if t.strip()),
