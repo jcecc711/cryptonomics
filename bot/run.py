@@ -247,8 +247,8 @@ def adopt_manual_share(sleeve, client):
     if not lent:                                            # all handed over: leftover cash to this sleeve, done
         left = Decimal(store.get(f"{MANUAL}.cash") or "0")
         sleeve.set_balances(sleeve.cash + left, sleeve.btc)
-        for k in ("cash", "btc", "from", "stop", "handover"):
-            store.set(f"{MANUAL}.{k}", None)
+        for k in ("cash", "btc", "from", "stop", "handover", "buy_trigger"):
+            store.set(f"{MANUAL}.{k}", None)              # a waiting buy-back trigger is moot once the bot owns it
         note += "; the manual position is fully handed over"
     log.info("%s: %s", sleeve.name, note)
     return note
@@ -581,8 +581,7 @@ def main(argv=None):
             store.set(f"{MANUAL}.buy_trigger", None)
             print("Buy triggers removed.")
             return
-        if store.current_trade(MANUAL):
-            raise SystemExit("There's already a manual position; sell it first or set its stop with manual-stop.")
+        holding = bool(store.current_trade(MANUAL))     # then the trigger waits until the position is sold
         bid, ask = client.book(cfg.symbol)
         mid = float((bid + ask) / 2)
         price = float(argv[1].replace("$", "").replace(",", ""))
@@ -604,6 +603,9 @@ def main(argv=None):
               "checked every 5 minutes." + (f" Then a stop at {trig['stop']:,.2f}." if "stop" in trig else ""))
         if len(trigs) > 1:
             print("Both triggers are set; whichever fires first buys and cancels the other.")
+        if holding:
+            print("You still hold the manual position, so the trigger waits: it is watched only once the "
+                  "position is sold (its stop or manual-sell). A full handover to the sleeves cancels it.")
         return
     if cmd == "manual-stop":
         if len(argv) < 2:

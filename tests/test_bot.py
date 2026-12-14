@@ -808,6 +808,31 @@ class TestManualPosition(unittest.TestCase):
         self.assertIsNotNone(self.store.current_trade("manual"))
         self.assertIsNone(self.store.get("manual.buy_trigger"))          # the breakout trigger is gone too
 
+    def test_buy_back_triggers_wait_while_the_position_is_held(self):
+        _, sleeves, _ = run.make(self.cfg, self.client, self.store)
+        self.run_once(sleeves)
+        with FakeTime(self.clock):
+            run.manual_buy(self.cfg, self.client, sleeves, self.store, "all")
+        first = self.store.current_trade("manual")["id"]
+        bar = self.candles.iloc[-1]
+        self.store.set("manual.buy_trigger", [{"price": float(bar.low) * 1.001, "side": "below",
+                                               "amount": "all", "wait": 5}])
+        with FakeTime(self.clock):
+            self.assertIsNone(run.buy_trigger_check(self.cfg, self.client, sleeves, self.store))   # still held
+        self.assertEqual(self.store.current_trade("manual")["id"], first)
+        _, sleeves, _ = run.make(self.cfg, self.client, self.store)          # picks up the manual sleeve
+        with FakeTime(self.clock):
+            run.manual_sell(self.cfg, self.client, sleeves, self.store)       # e.g. the stop sold it
+        self.assertIsNotNone(self.store.get("manual.buy_trigger"))           # survives the sale
+        t = self.clock.t                                                       # the market moves again
+        self.client.books += [(t + 5, D("99.98"), D("99.99"))]   # ask falls to our bid
+        _, sleeves, _ = run.make(self.cfg, self.client, self.store)
+        with FakeTime(self.clock):
+            msg = run.buy_trigger_check(self.cfg, self.client, sleeves, self.store)
+        self.assertIn("Buy trigger", msg)
+        self.assertIsNotNone(self.store.current_trade("manual"), msg)
+        self.assertNotEqual(self.store.current_trade("manual")["id"], first)   # bought back in
+
     def test_handover_sleeves_adopt_their_share_at_their_buy_signal_without_orders(self):
         _, sleeves, _ = run.make(self.cfg, self.client, self.store)
         self.run_once(sleeves)
@@ -845,12 +870,14 @@ class TestManualPosition(unittest.TestCase):
             run.manual_buy(self.cfg, self.client, sleeves, self.store, "all")
         held = float(self.store.current_trade("manual")["qty"])
         self.store.set("manual.handover", True)
+        self.store.set("manual.buy_trigger", [{"price": 1.0, "side": "below", "amount": "all"}])
         rule = [s for s in sleeves if s.kind != "manual"]
         notes = [run.adopt_manual_share(s, self.client) for s in rule]
         self.assertIn("fully handed over", notes[-1])
         self.assertAlmostEqual(sum(float(s.btc) for s in rule), held, places=8)
         self.assertIsNone(self.store.current_trade("manual"))
         self.assertIsNone(self.store.get("manual.handover"))
+        self.assertIsNone(self.store.get("manual.buy_trigger"))          # a waiting buy-back is cancelled
         closed = self.store.rows("SELECT * FROM trades WHERE strategy='manual'")
         self.assertTrue(all(r["exit_time"] for r in closed))
         self.assertAlmostEqual(sum(r["qty"] for r in closed), held, places=6)
