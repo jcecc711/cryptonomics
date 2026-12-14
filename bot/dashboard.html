@@ -1338,12 +1338,13 @@ const Charts = (() => {
     return lines;
   }
   // Cross trend lines (Joe's method, bench/trendline_hull.py): each DI(38/9) cross starts a line from the
-  // extreme candle body just before it. It joins swing tops of the bodies (down move: red side) or swing
+  // extreme candle body of the move before it (the lowest bottom for an up line, the highest top for a down line);
+  // a swing beyond that point restarts the line there, so up lines always rise and down lines always fall. It joins swing tops of the bodies (down move: red side) or swing
   // bottoms (up move), always the tightest line with every swing since its start inside it, so it re-steepens
   // as the move speeds up and flattens when it slows; every version is kept on the chart. A candle of the
   // opposite colour closing with its whole body through the line breaks it and starts the line the other way.
   // A visual aid: the backtest found it cuts drawdowns but does not beat the DI cross, so the bot doesn't trade it.
-  const XPIV = 3, XLOOK = 5;
+  const XPIV = 3;
   let crossCache = {key: "", v: null};
   function crossLines() {
     const b = st.bars, n = b.length - 1;                      // closed candles: 0 .. n-1
@@ -1356,12 +1357,15 @@ const Charts = (() => {
       const top = b.map(x => Math.max(x.o, x.c)), bot = b.map(x => Math.min(x.o, x.c));
       const turn = (o, a, q) => (a[0] - o[0]) * (q[1] - o[1]) - (a[1] - o[1]) * (q[0] - o[0]);
       const close = i => { if (cur) { cur.end = i; segs.push(cur); cur = null; } };
+      let phase = 0;                                           // where the trend before this one began
       const begin = (s, i) => {
         close(i); side = s;
-        let j = i; for (let k = Math.max(0, i - XLOOK); k <= i; k++) if (s === "dn" ? top[k] > top[j] : bot[k] < bot[j]) j = k;
+        let j = i; for (let k = Math.max(0, phase, i - 200); k <= i; k++) if (s === "dn" ? top[k] > top[j] : bot[k] < bot[j]) j = k;
         hull = [[j, s === "dn" ? top[j] : bot[j]]];
+        phase = i;
       };
       const add = q => {
+        if (side === "up" ? q[1] <= hull[0][1] : q[1] >= hull[0][1]) { close(q[0]); hull = [q]; return; }   // a new extreme: the line restarts there, so up lines rise and down lines fall
         while (hull.length >= 2 && (side === "dn" ? turn(hull[hull.length - 2], hull[hull.length - 1], q) >= 0
                                                  : turn(hull[hull.length - 2], hull[hull.length - 1], q) <= 0)) hull.pop();
         hull.push(q);

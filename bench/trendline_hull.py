@@ -17,6 +17,8 @@ Findings (Dec 2026, 4-timeframe blend, BTC stack vs holding; bot = 2.69 worst -4
   wider swings -> closer to the bot: less drawdown, less return, no net gain. Per timeframe it is
   unstable (1d HA 3.42 vs bot 1.64, 1d real 0.29), so the gain there is one trend, not an edge.
   flip (a down-line break buys back) loses everywhere.
+  anchor="phase" (the line starts at the extreme of the move before it and restarts at a new extreme, so up
+  lines always rise and down lines always fall; what the dashboard draws): about the same, best 2.01 worst -34%.
 
     python bench/trendline_hull.py
 """
@@ -37,7 +39,7 @@ def _turn(o, a, b):
     return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
 
 
-def run_hull(df, up, candles="real", gap=1, confirm=1, flip=False, look=5, pivot=0, log=None):
+def run_hull(df, up, candles="real", gap=1, confirm=1, flip=False, look=5, pivot=0, anchor="look", log=None):
     c = heikin_ashi(df) if candles == "ha" else df
     o, cl = c.open.to_numpy(), c.close.to_numpy()
     top, bot = np.maximum(o, cl), np.minimum(o, cl)
@@ -45,18 +47,23 @@ def run_hull(df, up, candles="real", gap=1, confirm=1, flip=False, look=5, pivot
     n = len(df)
     enter, exit_ = np.zeros(n, bool), np.zeros(n, bool)
     lines = np.full(n, np.nan)
-    held, side, hull, run = False, None, [], 0
+    held, side, hull, run, phase = False, None, [], 0, 0
 
     def begin(s, i):
-        nonlocal side, hull, run
+        nonlocal side, hull, run, phase
         side, run = s, 0
-        w = range(max(0, i - look), i + 1)
+        w = range(max(0, i - look), i + 1) if anchor == "look" else range(max(0, phase, i - 200), i + 1)
+        phase = i
         j = max(w, key=lambda k: top[k]) if s == "dn" else min(w, key=lambda k: bot[k])
         hull = [(j, top[j] if s == "dn" else bot[j])]
         if log is not None:
             log.append((df.index[i], f"{s} trend starts", round(hull[0][1])))
 
     def add(p):
+        nonlocal hull
+        if anchor == "phase" and (p[1] <= hull[0][1] if side == "up" else p[1] >= hull[0][1]):
+            hull = [p]                       # a new extreme: restart there, so up lines rise and down lines fall
+            return
         while len(hull) >= 2 and (_turn(hull[-2], hull[-1], p) >= 0 if side == "dn" else _turn(hull[-2], hull[-1], p) <= 0):
             hull.pop()
         hull.append(p)
@@ -126,7 +133,10 @@ def main():
     variants = [("DI cross (the bot)", None)] + [
         (f"{'flip' if f else 'exit only'} / {'swings ' + str(pv) if pv else 'every top'} / {cd} / {cf} close",
          dict(candles=cd, pivot=pv, confirm=cf, flip=f))
-        for f, pv, cd, cf in itertools.product((False, True), (0, 2, 3, 5), ("real", "ha"), (1, 2))]
+        for f, pv, cd, cf in itertools.product((False, True), (0, 2, 3, 5), ("real", "ha"), (1, 2))] + [
+        (f"MOVE-ANCHOR {'flip' if f else 'exit only'} / swings {pv} / {cd} / {cf} close",
+         dict(candles=cd, pivot=pv, confirm=cf, flip=f, anchor="phase"))
+        for f, pv, cd, cf in itertools.product((False, True), (2, 3, 5), ("real", "ha"), (1, 2))]
     rows = {w[2]: {} for w in WINDOWS}
     curves = {}
     for tf, df in frames.items():
