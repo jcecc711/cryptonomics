@@ -1215,6 +1215,9 @@ const Charts = (() => {
       for (const [v, c, t] of [[sw.res, "#e5484d", "resistance"], [sw.sup, "#12a150", "support"]])
         if (v != null) swingLines.push(main.series.price.createPriceLine({price: v, color: c, lineWidth: 1, lineStyle: LW.LineStyle.Dashed, axisLabelVisible: true, title: t}));
     }
+    if (store.get("crossTL", true)) crossLines().breaks.forEach(x => m.push({time: st.bars[x.i].t,
+      position: x.side === "up" ? "aboveBar" : "belowBar", color: x.side === "up" ? "#e5484d" : "#12a150", shape: "square", size: 0.7,
+      text: x.side === "up" ? "up line broke" : "down line broke"}));
     if (test.signals) m.push(...testSignals());
     if (st.sym === S.status.symbol) {                // real fills: the bot's trades and manual buys (bold arrows)
       const first = st.bars[0].t, snap = t => { let lo = 0, hi = st.bars.length - 1; if (t < first) return null;
@@ -1334,6 +1337,78 @@ const Charts = (() => {
     autoCache = {key, lines};
     return lines;
   }
+  // Cross trend lines (Joe's method, bench/trendline_hull.py): each DI(38/9) cross starts a line from the
+  // extreme candle body just before it. It joins swing tops of the bodies (down move: red side) or swing
+  // bottoms (up move), always the tightest line with every swing since its start inside it, so it re-steepens
+  // as the move speeds up and flattens when it slows; every version is kept on the chart. A candle of the
+  // opposite colour closing with its whole body through the line breaks it and starts the line the other way.
+  // A visual aid: the backtest found it cuts drawdowns but does not beat the DI cross, so the bot doesn't trade it.
+  const XPIV = 3, XLOOK = 5;
+  let crossCache = {key: "", v: null};
+  function crossLines() {
+    const b = st.bars, n = b.length - 1;                      // closed candles: 0 .. n-1
+    const key = [st.sym, st.tf, n, b.length ? b[0].t : 0, b.length ? b[n].c : 0].join("|");
+    if (crossCache.key === key) return crossCache.v;
+    const segs = [], breaks = [];
+    let side = null, hull = [], cur = null;
+    if (n > 120) {
+      const d = Ind.dmi(b.map(x => x.h), b.map(x => x.l), b.map(x => x.c), 38, 9);
+      const top = b.map(x => Math.max(x.o, x.c)), bot = b.map(x => Math.min(x.o, x.c));
+      const turn = (o, a, q) => (a[0] - o[0]) * (q[1] - o[1]) - (a[1] - o[1]) * (q[0] - o[0]);
+      const close = i => { if (cur) { cur.end = i; segs.push(cur); cur = null; } };
+      const begin = (s, i) => {
+        close(i); side = s;
+        let j = i; for (let k = Math.max(0, i - XLOOK); k <= i; k++) if (s === "dn" ? top[k] > top[j] : bot[k] < bot[j]) j = k;
+        hull = [[j, s === "dn" ? top[j] : bot[j]]];
+      };
+      const add = q => {
+        while (hull.length >= 2 && (side === "dn" ? turn(hull[hull.length - 2], hull[hull.length - 1], q) >= 0
+                                                 : turn(hull[hull.length - 2], hull[hull.length - 1], q) <= 0)) hull.pop();
+        hull.push(q);
+        const [a, z] = hull.slice(-2);
+        if (hull.length >= 2 && (!cur || cur.a[0] !== a[0] || cur.z[0] !== z[0])) { close(z[0]); cur = {side, a, z, slope: (z[1] - a[1]) / (z[0] - a[0])}; }
+      };
+      const at = (L, i) => L.z[1] + L.slope * (i - L.z[0]);
+      for (let i = 100; i < n; i++) {
+        const up = d.p[i] > d.m[i], was = d.p[i - 1] > d.m[i - 1];
+        if (up !== was) { begin(up ? "up" : "dn", i); continue; }
+        if (!side) continue;
+        const green = b[i].c > b[i].o, red = b[i].c < b[i].o;
+        if (cur && (side === "up" ? red && top[i] < at(cur, i) : green && bot[i] > at(cur, i))) {
+          breaks.push({i, side, v: at(cur, i)});
+          begin(side === "up" ? "dn" : "up", i);
+          continue;
+        }
+        const j = i - XPIV;                                    // a swing at j is known once candle i closes
+        if (j - XPIV >= 0 && j > hull[hull.length - 1][0]) {
+          let ok = true;
+          for (let k = j - XPIV; k <= i && ok; k++) if (k !== j) ok = side === "dn" ? top[k] <= top[j] : bot[k] >= bot[j];
+          if (ok) add([j, side === "dn" ? top[j] : bot[j]]);
+        }
+      }
+      if (cur) { cur.live = true; cur.end = n - 1; segs.push(cur); }
+    }
+    const from = Math.max(0, n - 600);
+    const v = {segs: segs.filter(x => x.end >= from), breaks: breaks.filter(x => x.i >= from), side, at: (L, i) => L.z[1] + L.slope * (i - L.z[0])};
+    crossCache = {key, v};
+    return v;
+  }
+  function crossLinesHtml(W) {
+    if (!store.get("crossTL", true)) return "";
+    const b = st.bars, cl = crossLines();
+    return cl.segs.map(x => {
+      const xa = X(b[x.a[0]].t), xe = X(b[x.end].t), ya = Y(x.a[1]), ye = Y(cl.at(x, x.end));
+      if ([xa, xe, ya, ye].some(v => v == null)) return "";
+      const col = x.side === "dn" ? "#e5484d" : "#12a150";
+      let x2 = xe, y2 = ye, lab = "";
+      if (x.live) {
+        const k = xe !== xa ? (ye - ya) / (xe - xa) : 0; x2 = W; y2 = ye + k * (W - xe);
+        const nxt = cl.at(x, b.length - 1);
+        lab = `<text class="dlabel" x="${f1(W - 6)}" y="${f1(y2 + (x.side === "dn" ? -5 : 13))}" text-anchor="end" fill="${col}">${x.side === "dn" ? "down line" : "up line"} ${price(nxt)}</text>`;
+      }
+      return `<g class="cross-tl"><line x1="${f1(xa)}" y1="${f1(ya)}" x2="${f1(x2)}" y2="${f1(y2)}" stroke="${col}" stroke-width="${x.live ? 2 : 1.5}" opacity="${x.live ? 1 : .7}"/>${lab}</g>`;
+    }).join("");
+  }
   function autoLinesHtml(W) {
     if (!store.get("autoTL", true)) return "";
     const b = st.bars;
@@ -1352,7 +1427,7 @@ const Charts = (() => {
   function render() {
     if (!main || !svg || !st.bars.length) return;
     const W = plotWidth(), items = list();
-    let html = autoLinesHtml(W);
+    let html = crossLinesHtml(W) + autoLinesHtml(W);
     for (const x of items) {
       const sel = x.id === selected, col = esc(x.color), w = x.width, da = dash(x.style);
       const ln = (x1, y1, x2, y2, c = col, ww = w, dd = da) => `<line x1="${f1(x1)}" y1="${f1(y1)}" x2="${f1(x2)}" y2="${f1(y2)}" stroke="${c}" stroke-width="${ww}" stroke-dasharray="${dd}" stroke-linecap="round"/>`;
@@ -1513,12 +1588,14 @@ const Charts = (() => {
     $("#ind-pop").innerHTML = `<h4>Your MA + EMA set</h4>` + Object.entries(MA_SET).map(([n, [, , c]]) => box(n, n, c)).join("") +
       `<h4>On the price chart</h4>${box("vol", "Volume")}${box("bb", "Bollinger Bands (20, 2)", "#7c5cff")}` +
       `<label><input type="checkbox" id="sig-toggle" ${store.get("showSig", true) ? "checked" : ""}>Strategy signals (Enter · Exit)<i style="background:#0ca678"></i></label>` +
+      `<label><input type="checkbox" id="crosstl-toggle" ${store.get("crossTL", true) ? "checked" : ""}>Cross trend lines (from each DI cross, re-steepen)<i style="background:#e5484d"></i></label>` +
       `<label><input type="checkbox" id="autotl-toggle" ${store.get("autoTL", true) ? "checked" : ""}>Auto trend lines (tops · bottoms)<i style="background:#e5484d"></i></label>` +
       `<label><input type="checkbox" id="swing-toggle" ${store.get("swings", true) ? "checked" : ""}>Swing points ▲ support · ▼ resistance<i style="background:#12a150"></i></label>` +
       `<h4>Panels below</h4>` + Object.entries(PANES).map(([k, n]) => box(k, n)).join("");
     $$("#ind-pop input[data-ind]").forEach(i => i.onchange = () => { i.checked ? inds.add(i.dataset.ind) : inds.delete(i.dataset.ind); store.set("inds", [...inds]); rebuild(true); });
     $("#sig-toggle").onchange = e => { store.set("showSig", e.target.checked); markers(); };
     $("#autotl-toggle").onchange = e => { store.set("autoTL", e.target.checked); render(); };
+    $("#crosstl-toggle").onchange = e => { store.set("crossTL", e.target.checked); render(); markers(); };
     $("#swing-toggle").onchange = e => { store.set("swings", e.target.checked); markers(); };
   }
   $("#ind-btn").onclick = e => { e.stopPropagation(); $("#ind-menu").classList.toggle("open"); };
