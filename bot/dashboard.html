@@ -970,7 +970,7 @@ const MA_SET = {"EMA 8": ["ema", 8, "#e8b400"], "EMA 13": ["ema", 13, "#f08c00"]
   "MA 55": ["sma", 55, "#4263eb"], "MA 100": ["sma", 100, "#e03131"], "MA 200": ["sma", 200, "#2f9e44"]};
 const PANES = {dmi: "DI+ / DI- / ADX (38)", rsi: "RSI (14)", macd: "MACD (12, 26, 9)", stoch: "Stochastic (14, 3, 3)", atr: "ATR (14)"};
 // test settings: temporary, this browser only; the bot and the default lines are never changed
-const TEST_COLORS = ["#00b8d9", "#d63bd6", "#7cb518"];
+const TEST_COLORS = ["#ffd43b", "#ff922b", "#ff6b6b", "#00b8d9", "#d63bd6", "#7cb518"];
 const TEST_DMI = {p: "#00b8d9", m: "#d63bd6", adx: "#e8a400"};
 const IND_DEFAULT = ["EMA 8", "EMA 13", "EMA 21", "EMA 55", "MA 55", "MA 100", "MA 200", "vol", "dmi"];
 
@@ -981,8 +981,10 @@ const Charts = (() => {
   let panes = [];        // {id, chart, el, series:{}, main?}
   let main = null, syncing = false, tool = "cursor", pending = null, tmpSeries = null, liveTimer = null, symbolsLoaded = false;
   let computed = null;
-  let test = store.get("testInd", {lines: [{on: false, f: "ema", n: 21}, {on: false, f: "sma", n: 50}, {on: false, f: "ema", n: 100}],
-    dmi: {on: false, n: 14, sm: 14, level: 20}, signals: false});   // last indicator values, reused by the legend on every mouse move
+  const FAST_TEST = [{on: false, f: "ema", n: 8}, {on: false, f: "ema", n: 13}, {on: false, f: "ema", n: 21}];
+  let test = store.get("testInd", {lines: [...FAST_TEST, {on: false, f: "ema", n: 21}, {on: false, f: "sma", n: 50}, {on: false, f: "ema", n: 100}],
+    dmi: {on: false, n: 14, sm: 14, level: 20}, signals: false});
+  if (test.lines.length < 6) test.lines = [...FAST_TEST, ...test.lines].slice(0, 6);   // older saved settings: add EMA 8 / 13 / 21   // last indicator values, reused by the legend on every mouse move
   const heights = store.get("heights", {});
 
   function chartOpts(isLast) {
