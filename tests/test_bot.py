@@ -153,6 +153,40 @@ class TestDiLengthPerTimeframe(unittest.TestCase):
         self.assertEqual(seen, [38, 21])
 
 
+class TestRetireTimeframe(unittest.TestCase):
+    def setUp(self):
+        from bot.store import Store
+        self.tmp = tempfile.mkdtemp()
+        self.store = Store(Path(self.tmp) / "t.db")
+        self.cfg = make_cfg(self.tmp, timeframes=("8h", "12h", "1d"))
+        for tf in ("4h", "8h", "12h", "1d"):
+            self.store.set(f"{tf}.cash", "100")
+            self.store.set(f"{tf}.btc", "0")
+            self.store.set(f"paper.{tf}.quote", "100")
+        self.store.set("4h.state", True)
+        self.store.set("manual.from", {"4h": 600.0, "8h": 600.0, "12h": 600.0, "1d": 600.0})
+
+    def test_dropping_4h_splits_its_money_and_loan_share_evenly(self):
+        run.retire_timeframes(self.cfg, self.store)
+        self.assertIsNone(self.store.get("4h.cash"))
+        self.assertIsNone(self.store.get("4h.state"))
+        cash = [Decimal(self.store.get(f"{tf}.cash")) for tf in ("8h", "12h", "1d")]
+        self.assertEqual(sum(cash), Decimal(400))                          # nothing lost to rounding
+        self.assertTrue(all(abs(c - Decimal("133.33333333")) < Decimal("0.0000001") for c in cash))
+        self.assertEqual(sum(Decimal(self.store.get(f"paper.{tf}.quote")) for tf in ("8h", "12h", "1d")), Decimal(400))
+        lent = self.store.get("manual.from")
+        self.assertEqual(set(lent), {"8h", "12h", "1d"})
+        self.assertAlmostEqual(sum(lent.values()), 2400, places=6)
+        run.retire_timeframes(self.cfg, self.store)                          # running again changes nothing
+        self.assertEqual(sum(Decimal(self.store.get(f"{tf}.cash")) for tf in ("8h", "12h", "1d")), Decimal(400))
+
+    def test_dropping_4h_waits_while_it_holds_btc(self):
+        self.store.open_trade("4h", 100.0, 1.0, 100.0)
+        with self.assertRaises(SystemExit):
+            run.retire_timeframes(self.cfg, self.store)
+        self.assertEqual(self.store.get("4h.cash"), "100")
+
+
 class TestSettingsFile(unittest.TestCase):
     def test_inline_comments_and_quotes(self):
         from bot.config import parse_dotenv
@@ -177,7 +211,7 @@ class TestSettingsFile(unittest.TestCase):
                     else:
                         os.environ[k] = v
         self.assertEqual(cfg.mode, "paper")
-        self.assertEqual(cfg.timeframes, ("4h", "8h", "12h", "1d"))
+        self.assertEqual(cfg.timeframes, ("8h", "12h", "1d"))
         self.assertEqual(cfg.max_order_usd, 1_000_000)
         self.assertEqual(cfg.maker_timeout_min, 10)
         self.assertEqual(cfg.strategies, ("di",))

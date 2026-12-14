@@ -6,7 +6,7 @@
     python -m bot.run web         start the dashboard
 
 The ensemble: each strategy in BOT_STRATEGIES (DI cross and ADX-14 trigger)
-runs on each timeframe in BOT_TIMEFRAMES (4h, 8h, 12h, 1d), each pair as a
+runs on each timeframe in BOT_TIMEFRAMES (8h, 12h, 1d), each pair as a
 sleeve with an equal share of the money and its own cash and BTC. Paper is the default.
 Create data/STOP to stop all new orders.
 """
@@ -144,6 +144,7 @@ def make(cfg, client=None, store=None):
     client = client or BinanceUS(cfg.api_key, cfg.api_secret)
     store = store or Store(cfg.db_path)
     retire_sleeves(cfg, store)
+    retire_timeframes(cfg, store)
     specs = cfg.sleeve_specs()
     share = 1 / len(specs)
     live = LiveBroker(client, cfg.symbol, cfg.base_asset, cfg.quote_asset) if cfg.mode == "live" else None
@@ -183,6 +184,45 @@ def retire_sleeves(cfg, store):
                 lent[new] = lent.get(new, 0) + lent.pop(old)
                 store.set(f"{MANUAL}.from", lent)
             log.info("retired the %s sleeve: its money now belongs to the %s sleeve", old, new)
+
+
+RETIRABLE_TFS = ("1h", "2h", "4h", "6h", "8h", "12h", "1d")
+
+
+def retire_timeframes(cfg, store):
+    """When a timeframe is dropped from BOT_TIMEFRAMES (e.g. 4h), split its DI sleeve's money equally among the
+    remaining DI sleeves: cash, BTC, the paper balances and its share of any manual position's loan.
+    Refuses while the retiring sleeve still holds a trade, so no position is orphaned."""
+    keep = [tf for tf in cfg.timeframes] if "di" in cfg.strategies else []
+    if not keep:
+        return
+    q8 = Decimal("0.00000001")
+    for old in [tf for tf in RETIRABLE_TFS if tf not in cfg.timeframes]:
+        if store.get(f"{old}.cash") is None:
+            continue
+        if store.current_trade(old):
+            raise SystemExit(f"The {old} sleeve still holds BTC. Keep {old} in BOT_TIMEFRAMES until it sells, "
+                             f"then drop it.")
+        for k in ("cash", "btc", "paper.{}.quote", "paper.{}.base"):
+            src = k.format(old) if "{}" in k else f"{old}.{k}"
+            v = store.get(src)
+            if v is None:
+                continue
+            total, left = Decimal(v), Decimal(v)
+            for i, new in enumerate(keep):
+                part = left if i == len(keep) - 1 else (total / len(keep)).quantize(q8)
+                left -= part
+                dst = k.format(new) if "{}" in k else f"{new}.{k}"
+                store.set(dst, str(Decimal(store.get(dst) or "0") + part))
+            store.set(src, None)
+        store.set(f"{old}.state", None)
+        lent = store.get(f"{MANUAL}.from")
+        if lent and old in lent:
+            share = lent.pop(old) / len(keep)
+            for new in keep:
+                lent[new] = lent.get(new, 0) + share
+            store.set(f"{MANUAL}.from", lent)
+        log.info("retired the %s sleeve: its money is split between the %s sleeves", old, ", ".join(keep))
 
 
 # -- manual position: bought and sold by hand, never by the rules --------------
