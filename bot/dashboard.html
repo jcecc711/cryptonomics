@@ -372,7 +372,7 @@ td.num, th.num { text-align: right; }
     <header class="top">
       <div>
         <h1 id="title">Overview</h1>
-        <div class="sub" id="subtitle">BTC · DI crossover + ADX-14 trigger · 4h · 8h · 12h · 1d</div>
+        <div class="sub" id="subtitle">BTC · DI crossover · 4h · 8h · 12h · 1d</div>
       </div>
       <div class="right">
         <span id="mode" class="badge b-paper">PAPER</span>
@@ -471,7 +471,7 @@ td.num, th.num { text-align: right; }
         <div class="legend" id="legend"></div>
         <div id="panes"></div>
       </div>
-      <p class="note">Scroll or drag to pan, pinch or scroll-wheel to zoom; older candles load automatically as you scroll left. Drag the bar under any chart to resize it. Click a drawing to select it: drag the line to move it or its end points to resize, and use its toolbar for color, thickness, style, extend, lock and delete. Colored dots show the strategy's Enter / Exit signals on this timeframe (Enter = DI+ crosses above DI-; Enter (ADX) = ADX rises through 14 with DI+ on top; Exit = DI+ crosses below DI-; toggle under Indicators); bold ▲ / ▼ arrows are trades that actually filled on BTC, including manual buys. Dashed red / green lines are automatic trend lines: swing tops joined to tops (resistance) and bottoms to bottoms (support), only while price hasn't closed through them.</p>
+      <p class="note">Scroll or drag to pan, pinch or scroll-wheel to zoom; older candles load automatically as you scroll left. Drag the bar under any chart to resize it. Click a drawing to select it: drag the line to move it or its end points to resize, and use its toolbar for color, thickness, style, extend, lock and delete. Colored dots show the strategy's Enter / Exit signals on this timeframe (Enter = DI+ crosses above DI-; Exit = DI+ crosses below DI-; toggle under Indicators); bold ▲ / ▼ arrows are trades that actually filled on BTC, including manual buys. Dashed red / green lines are automatic trend lines: swing tops joined to tops (resistance) and bottoms to bottoms (support), only while price hasn't closed through them. Small green ▲ / red ▼ mark each swing low / high on this timeframe (the lowest low / highest high within 5 candles on each side, shown once those 5 have closed); the dashed "support" and "resistance" lines are the latest ones and move whenever a new swing sets, and a square marks the first candle that closes through them.</p>
     </section>
 
     <!-- WATCHLIST -->
@@ -619,7 +619,7 @@ $$("#s-theme button").forEach(b => b.onclick = () => { store.set("theme", b.data
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
 
 /* ---------------- navigation ---------------- */
-const TITLES = {overview: ["Overview", "BTC · DI crossover + ADX-14 trigger · 4h · 8h · 12h · 1d"], charts: ["Charts", "Candles, indicators and drawing tools"],
+const TITLES = {overview: ["Overview", "BTC · DI crossover · 4h · 8h · 12h · 1d"], charts: ["Charts", "Candles, indicators and drawing tools"],
   watchlist: ["Watchlist", "Coins on Binance.US and US stocks, read with the bot's DI rule"],
   pumps: ["Pump scanner", "Every liquid Coinbase USD coin, scored by buying pressure on 5-minute candles"],
   clients: ["Clients", "Separately managed simulated accounts and their investor portals"], trades: ["Trades", "Every trade the bot has made"],
@@ -1201,7 +1201,6 @@ const Charts = (() => {
       const up = d.p[i] > d.m[i], was = d.p[i - 1] > d.m[i - 1];
       if (up && !was) out.push({time: b[i].t, position: "belowBar", color: "#0ca678", shape: "circle", text: "Enter"});
       if (!up && was) out.push({time: b[i].t, position: "aboveBar", color: "#f76707", shape: "circle", text: "Exit"});
-      if (up && d.adx[i] > 14 && d.adx[i - 1] <= 14) out.push({time: b[i].t, position: "belowBar", color: "#7048e8", shape: "circle", text: "Enter (ADX)"});
     }
     return out;
   }
@@ -1218,9 +1217,42 @@ const Charts = (() => {
     }
     return out;
   }
+  // Swing structure on this timeframe: ▲ under each swing low (support), ▼ over each swing high (resistance),
+  // confirmed PIV candles later (no hindsight). The latest ones are the live support / resistance lines, redrawn
+  // whenever a new swing sets; a square marks the first close through them ("support broke" / "resistance broke").
+  let swingLines = [];
+  function swingMarks() {
+    const b = st.bars, n = b.length - 1, K = PIV, out = [];
+    let res = null, sup = null, below = false, above = false;
+    const from = Math.max(2 * K, n - 600);
+    for (let i = 2 * K; i < n; i++) {                      // closed candles only
+      const j = i - K;                                     // a swing at j is known once candle i closes
+      let isH = true, isL = true;
+      for (let k = j - K; k <= j + K && (isH || isL); k++) {
+        if (k === j) continue;
+        if (b[k].h > b[j].h) isH = false;
+        if (b[k].l < b[j].l) isL = false;
+      }
+      if (isH) { res = b[j].h; if (j >= from) out.push({time: b[j].t, position: "aboveBar", color: "#e5484d", shape: "arrowDown", size: 0.6}); }
+      if (isL) { sup = b[j].l; if (j >= from) out.push({time: b[j].t, position: "belowBar", color: "#12a150", shape: "arrowUp", size: 0.6}); }
+      const dn = sup != null && b[i].c < sup, up = res != null && b[i].c > res;
+      if (i >= from && dn && !below) out.push({time: b[i].t, position: "aboveBar", color: "#f08c00", shape: "square", text: "support broke"});
+      if (i >= from && up && !above) out.push({time: b[i].t, position: "belowBar", color: "#1aa0c8", shape: "square", text: "resistance broke"});
+      below = dn; above = up;
+    }
+    return {out, res, sup};
+  }
   function markers() {
     if (!main || !S.status || !st.bars.length) return;
     const m = store.get("showSig", true) ? strategySignals() : [];
+    swingLines.forEach(l => { try { main.series.price.removePriceLine(l); } catch (e) {} });
+    swingLines = [];
+    if (store.get("swings", true)) {
+      const sw = swingMarks();
+      m.push(...sw.out);
+      for (const [v, c, t] of [[sw.res, "#e5484d", "resistance"], [sw.sup, "#12a150", "support"]])
+        if (v != null) swingLines.push(main.series.price.createPriceLine({price: v, color: c, lineWidth: 1, lineStyle: LW.LineStyle.Dashed, axisLabelVisible: true, title: t}));
+    }
     if (test.signals) m.push(...testSignals());
     if (st.sym === S.status.symbol) {                // real fills: the bot's trades and manual buys (bold arrows)
       const first = st.bars[0].t, snap = t => { let lo = 0, hi = st.bars.length - 1; if (t < first) return null;
@@ -1520,10 +1552,12 @@ const Charts = (() => {
       `<h4>On the price chart</h4>${box("vol", "Volume")}${box("bb", "Bollinger Bands (20, 2)", "#7c5cff")}` +
       `<label><input type="checkbox" id="sig-toggle" ${store.get("showSig", true) ? "checked" : ""}>Strategy signals (Enter · Exit)<i style="background:#0ca678"></i></label>` +
       `<label><input type="checkbox" id="autotl-toggle" ${store.get("autoTL", true) ? "checked" : ""}>Auto trend lines (tops · bottoms)<i style="background:#e5484d"></i></label>` +
+      `<label><input type="checkbox" id="swing-toggle" ${store.get("swings", true) ? "checked" : ""}>Swing points ▲ support · ▼ resistance<i style="background:#12a150"></i></label>` +
       `<h4>Panels below</h4>` + Object.entries(PANES).map(([k, n]) => box(k, n)).join("");
     $$("#ind-pop input[data-ind]").forEach(i => i.onchange = () => { i.checked ? inds.add(i.dataset.ind) : inds.delete(i.dataset.ind); store.set("inds", [...inds]); rebuild(true); });
     $("#sig-toggle").onchange = e => { store.set("showSig", e.target.checked); markers(); };
     $("#autotl-toggle").onchange = e => { store.set("autoTL", e.target.checked); render(); };
+    $("#swing-toggle").onchange = e => { store.set("swings", e.target.checked); markers(); };
   }
   $("#ind-btn").onclick = e => { e.stopPropagation(); $("#ind-menu").classList.toggle("open"); };
   function renderTest() {

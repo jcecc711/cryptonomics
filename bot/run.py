@@ -143,6 +143,7 @@ class Sleeve:
 def make(cfg, client=None, store=None):
     client = client or BinanceUS(cfg.api_key, cfg.api_secret)
     store = store or Store(cfg.db_path)
+    retire_sleeves(cfg, store)
     specs = cfg.sleeve_specs()
     share = 1 / len(specs)
     live = LiveBroker(client, cfg.symbol, cfg.base_asset, cfg.quote_asset) if cfg.mode == "live" else None
@@ -154,6 +155,34 @@ def make(cfg, client=None, store=None):
     if store.get(f"{MANUAL}.cash") is not None:          # a manual position is open
         sleeves.append(manual_sleeve(cfg, client, store, live))
     return client, sleeves, store
+
+
+def retire_sleeves(cfg, store):
+    """When a strategy is dropped from BOT_STRATEGIES (e.g. adx), hand each of its sleeves' money to the
+    remaining sleeve on the same timeframe: cash, BTC, the paper balances and its share of any manual
+    position's loan. Refuses while a retiring sleeve still holds a trade, so no position is orphaned."""
+    if "di" not in cfg.strategies:
+        return
+    for kind in {"adx"} - set(cfg.strategies):
+        for tf in cfg.timeframes:
+            old, new = f"{kind}-{tf}", tf
+            if store.get(f"{old}.cash") is None:
+                continue
+            if store.current_trade(old):
+                raise SystemExit(f"The {old} sleeve still holds BTC. Keep BOT_STRATEGIES={','.join(cfg.strategies)},{kind} "
+                                 f"until it sells, then drop {kind}.")
+            for k in ("cash", "btc", "paper.{}.quote", "paper.{}.base"):
+                src, dst = (k.format(old), k.format(new)) if "{}" in k else (f"{old}.{k}", f"{new}.{k}")
+                v = store.get(src)
+                if v is not None:
+                    store.set(dst, str(Decimal(store.get(dst) or "0") + Decimal(v)))
+                    store.set(src, None)
+            store.set(f"{old}.state", None)
+            lent = store.get(f"{MANUAL}.from")
+            if lent and old in lent:
+                lent[new] = lent.get(new, 0) + lent.pop(old)
+                store.set(f"{MANUAL}.from", lent)
+            log.info("retired the %s sleeve: its money now belongs to the %s sleeve", old, new)
 
 
 # -- manual position: bought and sold by hand, never by the rules --------------

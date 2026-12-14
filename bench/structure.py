@@ -13,6 +13,8 @@ Rules (long only, closed candles, fill at the next open, 0.03% a side):
   DI in / both out buy on the DI cross up; sell when DI- is on top AND the close is below support
   ADX in / BOS out the ADX sleeve's entry, but sell only when support breaks
   BOS in / DI out  buy on a resistance break; sell on DI- on top
+  DI, early out    the DI sleeve, but also sell as soon as support breaks (catch sell-offs as they start);
+                   "+ rebuy" also buys back on a break above resistance while DI+ is still on top
 
 Per timeframe and for an equal 4-timeframe blend (like the bot's sleeves), over 2017 -> Oct 2025,
 the last 12 months, and the live period (Nov 18 2026 on).
@@ -81,6 +83,8 @@ def rules(df):
         out[f"DI in / BOS{k} out"] = (cross_up, brk_dn)
         out[f"DI in / both{k} out"] = (cross_up, brk_dn & ~up)
         out[f"ADX in / BOS{k} out"] = (adx_trig, brk_dn)
+        out[f"DI, early out {k}"] = (cross_up, ~up | brk_dn)                    # sell on DI- or a support break
+        out[f"DI, early out {k} + rebuy"] = (cross_up | (up & brk_up), ~up | brk_dn)   # and buy back above resistance
         out[f"BOS{k} in / DI out"] = (brk_up, ~up)
     for L, M in ((20, 10), (55, 20), (20, 20)):
         hh = df.high.rolling(L).max().shift(1)

@@ -161,7 +161,7 @@ class TestSettingsFile(unittest.TestCase):
         self.assertEqual(cfg.timeframes, ("4h", "8h", "12h", "1d"))
         self.assertEqual(cfg.max_order_usd, 1_000_000)
         self.assertEqual(cfg.maker_timeout_min, 10)
-        self.assertEqual(cfg.strategies, ("di", "adx"))
+        self.assertEqual(cfg.strategies, ("di",))
         self.assertEqual(cfg.bear_filter, "halving")
         self.assertEqual(cfg.adx_level, 14)
 
@@ -883,6 +883,33 @@ class TestManualPosition(unittest.TestCase):
         self.assertAlmostEqual(sum(r["qty"] for r in closed), held, places=6)
         self.run_once(sleeves)                        # manual is dropped; the sleeves now hold the BTC
         self.assertFalse(any(s.kind == "manual" for s in sleeves))
+
+    def test_dropping_adx_hands_its_money_and_loan_share_to_the_di_sleeve(self):
+        _, sleeves, _ = run.make(self.cfg, self.client, self.store)   # di + adx on 1d
+        self.run_once(sleeves)
+        with FakeTime(self.clock):
+            run.manual_buy(self.cfg, self.client, sleeves, self.store, "600")
+        before = {k: self.store.get(k) for k in ("1d.cash", "adx-1d.cash")}
+        lent = dict(self.store.get("manual.from"))
+        self.cfg.strategies = ("di",)
+        _, sleeves, _ = run.make(self.cfg, self.client, self.store)
+        self.assertEqual([s.name for s in sleeves if s.kind != "manual"], ["1d"])
+        self.assertAlmostEqual(float(sleeves[0].cash), float(before["1d.cash"]) + float(before["adx-1d.cash"]), places=2)
+        self.assertIsNone(self.store.get("adx-1d.cash"))
+        self.assertEqual(set(self.store.get("manual.from")), {"1d"})
+        self.assertAlmostEqual(self.store.get("manual.from")["1d"], sum(lent.values()), places=2)
+        with FakeTime(self.clock):
+            run.manual_sell(self.cfg, self.client, sleeves, self.store)
+        self.assertAlmostEqual(float(sleeves[0].cash), 1000, delta=3)     # all the money is back with DI
+        self.assertAlmostEqual(float(self.store.get("paper.1d.quote")), float(sleeves[0].cash), delta=0.01)
+
+    def test_dropping_adx_waits_while_it_holds_btc(self):
+        _, sleeves, _ = run.make(self.cfg, self.client, self.store)
+        self.run_once(sleeves)
+        self.store.open_trade("adx-1d", 100.0, 1.0, 100.0)
+        self.cfg.strategies = ("di",)
+        with self.assertRaises(SystemExit):
+            run.make(self.cfg, self.client, self.store)
 
     def test_limits(self):
         _, sleeves, _ = run.make(self.cfg, self.client, self.store)

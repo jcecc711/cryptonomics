@@ -48,7 +48,7 @@ class Config:
     #   di   buy when DI+ crosses above DI-, sell when it crosses back below
     #   adx  buy when ADX rises through `adx_level` with DI+ on top, sell when DI+ crosses below DI-
     timeframes: tuple = ("4h", "8h", "12h", "1d")
-    strategies: tuple = ("di", "adx")
+    strategies: tuple = ("di",)       # adx dropped Dec 2026: bench/structure.py (less BTC than holding, 2017-2025)
     adx_level: float = 14.0
     # "halving": in the halving-cycle bear window (days 540-910 after a halving)
     # take no new longs and exit open ones. "off": ignore the regime.
@@ -119,7 +119,7 @@ def load():
         di_len=int(e("BOT_DI_LEN", 38)),
         adx_smoothing=int(e("BOT_ADX_SMOOTHING", 9)),
         timeframes=tuple(t.strip() for t in e("BOT_TIMEFRAMES", "4h,8h,12h,1d").split(",") if t.strip()),
-        strategies=tuple(t.strip().lower() for t in e("BOT_STRATEGIES", "di,adx").split(",") if t.strip()),
+        strategies=tuple(t.strip().lower() for t in e("BOT_STRATEGIES", "di").split(",") if t.strip()),
         adx_level=float(e("BOT_ADX_LEVEL", 14)),
         bear_filter=e("BOT_BEAR_FILTER", "halving").lower(),
         join_open_trend=_bool("BOT_JOIN_OPEN_TREND", False),
