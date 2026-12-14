@@ -25,6 +25,11 @@ Findings (Dec 2026, BTC stack = ends with how many times the BTC of holding; 4-t
   any steepening                0.1 - 0.5, -20..-75%  1.6 - 1.9         -8 .. +4%
   two closes through / HA / a 3-6% gap before steepening: none rescues the long run.
 The lines help in this year's chop and cut every big trend short (the steeper, the sooner), so not adopted.
+With draw="trend" (Joe's clarification: the line must slope the trade's way; if the two candles before the cross
+don't, use the second one and the cross candle, else wait for the first higher low / lower high):
+  best blend (no steepening, 2 closes)  1.70, worst -51%      1.58, -22%        -9%
+  12h, same rule                        2.74, worst -66%      1.71, -27%        -1%   (bot 1.99 / 2.11 / +11%)
+  Better than lines of any slope over the long run, but still behind the DI cross, with 3x the trades.
 
     python bench/trendline.py
 """
@@ -53,7 +58,7 @@ class Line:
         return self.p2 + self.slope * (i - self.i2)
 
 
-def run_lines(df, up, mode="cross", steepen="pivot", candles="ha", lines_in=True, lines_out=True, sep=0.0, confirm=1):
+def run_lines(df, up, mode="cross", steepen="pivot", candles="ha", lines_in=True, lines_out=True, sep=0.0, confirm=1, draw="prior"):
     c = heikin_ashi(df) if candles == "ha" else df
     o, cl, hi, lo = (c[k].to_numpy() for k in ("open", "close", "high", "low"))
     top, bot = np.maximum(o, cl), np.minimum(o, cl)
@@ -61,14 +66,45 @@ def run_lines(df, up, mode="cross", steepen="pivot", candles="ha", lines_in=True
     enter, exit_ = np.zeros(n, bool), np.zeros(n, bool)
     held, line, run = False, None, 0
 
-    def support(i):     # through the lows of the two candles before candle i
-        return Line(i - 2, lo[i - 2], i - 1, lo[i - 1])
+    pend = None     # ("up"/"dn", anchor index): waiting for a candle that makes the line slope the trade's way
+
+    def support(i):
+        """Rising line for a long. 'prior': the two candles before the cross, whatever their slope.
+        'trend': those two if their lows rise; else the second one and the cross candle if that rises;
+        else anchor on the lowest low and wait for the first higher low."""
+        nonlocal pend
+        pend = None
+        if draw == "prior" or lo[i - 1] > lo[i - 2]:
+            return Line(i - 2, lo[i - 2], i - 1, lo[i - 1])
+        if lo[i] > lo[i - 1]:
+            return Line(i - 1, lo[i - 1], i, lo[i])
+        pend = ("up", i if lo[i] <= lo[i - 1] else i - 1)
+        return None
 
     def resistance(i):
-        return Line(i - 2, hi[i - 2], i - 1, hi[i - 1])
+        nonlocal pend
+        pend = None
+        if draw == "prior" or hi[i - 1] < hi[i - 2]:
+            return Line(i - 2, hi[i - 2], i - 1, hi[i - 1])
+        if hi[i] < hi[i - 1]:
+            return Line(i - 1, hi[i - 1], i, hi[i])
+        pend = ("dn", i if hi[i] >= hi[i - 1] else i - 1)
+        return None
 
     for i in range(3, n):
         cross_up, cross_dn = up[i] and not up[i - 1], up[i - 1] and not up[i]
+        if pend is not None and line is None:
+            side, a = pend
+            if side == "up":
+                if lo[i] <= lo[a]:
+                    pend = ("up", i)
+                else:
+                    line, pend = Line(a, lo[a], i, lo[i]), None
+            else:
+                if hi[i] >= hi[a]:
+                    pend = ("dn", i)
+                else:
+                    line, pend = Line(a, hi[a], i, hi[i]), None
         if held:
             if cross_up:
                 line = support(i)
@@ -111,14 +147,16 @@ def main():
     for tf, df in frames.items():
         d = adx(df, 38, 9)
         ups[tf] = (d.di_plus > d.di_minus).to_numpy()
-    base = [("DI cross (the bot)", None), ("Joe as drawn: cross/none/real", dict(mode="cross", steepen="none", candles="real"))]
+    base = [("DI cross (the bot)", None),
+            ("as drawn, any slope", dict(mode="cross", steepen="none", candles="real"))]
     extra = []
-    for side, kw in (("early out", dict(lines_in=False)), ("early in", dict(lines_out=False)), ("both", {})):
-        for st, sep in (("none", 0), ("pivot", 0), ("pivot", 0.03), ("pivot", 0.06), ("tight", 0.03), ("tight", 0.06)):
+    for side, kw in (("both", {}), ("lines only", dict(mode="lines")), ("early out", dict(lines_in=False))):
+        for st, sep in (("none", 0), ("pivot", 0), ("pivot", 0.03), ("tight", 0.03)):
             for cd in ("real", "ha"):
                 for cf in (1, 2):
-                    extra.append((f"{side} / {st} sep{int(sep*100)} / {cd} / {cf} close",
-                                  dict(mode="cross", steepen=st, candles=cd, sep=sep, confirm=cf, **kw)))
+                    k = dict(mode="cross", steepen=st, candles=cd, sep=sep, confirm=cf, draw="trend")
+                    k.update(kw)
+                    extra.append((f"{side} / {st} sep{int(sep*100)} / {cd} / {cf} close", k))
     variants = base + extra
     rows = {w[2]: {} for w in WINDOWS}
     curves = {}
