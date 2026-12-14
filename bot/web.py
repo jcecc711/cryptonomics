@@ -43,6 +43,7 @@ from bench.indicators import adx, ema, rma, sma
 
 from . import clients as clients_mod
 from . import portfolio as portfolio_mod
+from . import pumps
 from . import regime as regime_mod
 from . import stocks
 from .binanceus import BinanceUS
@@ -334,8 +335,8 @@ def status(cfg, store, lock):
 
 # -- HTTP ------------------------------------------------------------------
 
-def make_handler(cfg, store, client):
-    lock = threading.Lock()  # one sqlite connection shared by the server's threads
+def make_handler(cfg, store, client, scanner=None, lock=None):
+    lock = lock or threading.Lock()  # one sqlite connection shared by the server's threads (and the scanner)
 
     class Handler(BaseHTTPRequestHandler):
         def _authorized(self):
@@ -462,6 +463,10 @@ def make_handler(cfg, store, client):
                 if url.path == "/api/portfolio":
                     s, stock = self._symbol(q)
                     return self._send(200, portfolio_mod.portfolio(client, LockedStore(store, lock), cfg, s, stock))
+                if url.path == "/api/pumps":
+                    if scanner is None:
+                        return self._send(503, {"error": "the pump scanner isn't running in this process"})
+                    return self._send(200, scanner.report())
                 if url.path == "/api/symbols":
                     return self._send(200, tradable(client))
                 return self._send(404, {"error": "not found"})
@@ -512,14 +517,17 @@ def make_handler(cfg, store, client):
     return Handler
 
 
-def make_server(cfg, port=None, client=None):
+def make_server(cfg, port=None, client=None, scanner=None):
     store = Store(cfg.db_path)
+    lock = threading.Lock()
     client = client or BinanceUS(cfg.api_key, cfg.api_secret)   # the key is used only to read the wallet
+    if scanner is True:                                          # the Coinbase pump scanner, in the background
+        scanner = pumps.Scanner(store, lock).start()
     return ThreadingHTTPServer((cfg.dashboard_host, cfg.dashboard_port if port is None else port),
-                               make_handler(cfg, store, client))
+                               make_handler(cfg, store, client, scanner, lock))
 
 
 def serve(cfg):
-    srv = make_server(cfg)
+    srv = make_server(cfg, scanner=True)
     print(f"Dashboard on http://{cfg.dashboard_host}:{srv.server_address[1]}  ({cfg.mode} mode)")
     srv.serve_forever()

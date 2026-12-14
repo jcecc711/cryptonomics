@@ -20,7 +20,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bench"))  # bench uses flat imports
 from bench.exits import signals as bench_signals
 from bench.indicators import adx, ema
-from bot import notify, run, shorts, stocks, strategy, web
+from bot import notify, pumps, run, shorts, stocks, strategy, web
 from bot.binanceus import BinanceError, Filters, sign
 from bot.broker import PaperBroker
 from bot.config import Config
@@ -891,6 +891,64 @@ class TestManualPosition(unittest.TestCase):
             run.manual_buy(self.cfg, self.client, sleeves, self.store, "5000")       # more than the cash
 
 
+def pump_candles(n=400, pump_at=340, pump_len=8, fade_at=352):
+    """Quiet 5m candles, then a high-volume run of closes at the highs, then selling."""
+    rng = np.random.default_rng(3)
+    idx = pd.date_range("2026-12-01", periods=n, freq="5min", tz="UTC")
+    close = 1.0 * np.exp(np.cumsum(rng.normal(0, 0.002, n)))
+    vol = rng.uniform(900, 1100, n)
+    for i in range(pump_at, pump_at + pump_len):          # +1.5% a candle on 6x volume, closing at the high
+        close[i:] *= 1.015
+        vol[i] = 6000
+    for i in range(fade_at, n):                           # then sellers take over
+        close[i:] *= 0.997
+        vol[i] = 3000
+    open_ = np.concatenate([[close[0]], close[:-1]])
+    up = close >= open_
+    high = np.where(up, close, open_) * 1.0005
+    low = np.where(up, open_, close) * 0.9995
+    high[pump_at:pump_at + pump_len] = close[pump_at:pump_at + pump_len]
+    low[fade_at:] = close[fade_at:]
+    return pd.DataFrame({"open": open_, "high": high, "low": low, "close": close, "volume": vol}, index=idx)
+
+
+class TestPumps(unittest.TestCase):
+    def test_pressure_is_plus_one_when_every_candle_closes_at_its_high(self):
+        f = pumps.features(pump_candles())
+        self.assertAlmostEqual(f.pressure_30m.iloc[347], 1.0, places=6)
+        self.assertGreater(f.surge.iloc[347], 3)
+        self.assertLess(f.pressure_15m.iloc[-1], 0)            # the fade: closes at the lows
+
+    def test_buys_the_pump_and_sells_when_buying_fades(self):
+        trades = pumps.simulate(pumps.features(pump_candles()), fee=0.006)
+        self.assertEqual(len(trades), 1, trades)
+        t = trades[0]
+        self.assertEqual(t["why"], "buying faded")
+        self.assertGreater(t["gross"], 0)
+        self.assertAlmostEqual(t["net"], (1 + t["gross"]) * 0.994 / 1.006 - 1)
+
+    def test_quiet_market_gives_no_signal(self):
+        self.assertEqual(pumps.simulate(pumps.features(pump_candles(pump_len=0, fade_at=400))), [])
+
+    def test_scanner_opens_and_closes_paper_trades_and_remembers_them(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = Store(str(Path(tmp.name) / "s.sqlite"))
+        self.addCleanup(store.db.close)
+        full = pump_candles()
+        coin = [{"id": "PUMP-USD", "base": "PUMP", "change_24h": 0.1, "usd_24h": 2e6}]
+        sc = pumps.Scanner(store)
+        sc.sweep(coin, fetch=lambda pid: full.iloc[:350], now=1000)        # mid-pump
+        self.assertIn("PUMP-USD", sc.open)
+        self.assertEqual(sc.report()["bubbles"][0]["signal"], "BUY")
+        again = pumps.Scanner(store)                                         # a restart keeps the open trade
+        self.assertIn("PUMP-USD", again.open)
+        again.sweep([], fetch=lambda pid: full, now=1000 + 3600)            # dropped off the list: still watched
+        self.assertFalse(again.open)
+        self.assertEqual(again.closed[0]["why"], "buying faded")
+        self.assertEqual(again.report()["stats"]["trades"], 1)
+
+
 class FakeLiveExchange(FakeClient):
     """A signed-in exchange: real-account balances, LIMIT_MAKER / IOC orders, and a fixed amount of
     BTC for sale at the bid (so a maker-only order can fill partly)."""
@@ -1296,6 +1354,11 @@ class TestDashboard(unittest.TestCase):
             body, code = e.read(), e.code
         self.assertEqual(code, expect, body[:200])
         return json.loads(body)
+
+    def test_pump_scanner_endpoint(self):
+        url = self.serve()
+        self.assertIn("isn't running", self.get(url + "/api/pumps", expect=503)["error"])
+        self.assertIn(b"Pump scanner", self.get(url + "/"))
 
     def test_status_lists_both_strategies(self):
         cfg = make_cfg(self.tmp.name, timeframes=("4h", "1d"), strategies=("di", "adx"))
