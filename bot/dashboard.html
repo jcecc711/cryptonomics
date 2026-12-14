@@ -459,7 +459,7 @@ td.num, th.num { text-align: right; }
         <div class="legend" id="legend"></div>
         <div id="panes"></div>
       </div>
-      <p class="note">Scroll or drag to pan, pinch or scroll-wheel to zoom; older candles load automatically as you scroll left. Drag the bar under any chart to resize it. Click a drawing to select it: drag the line to move it or its end points to resize, and use its toolbar for color, thickness, style, extend, lock and delete. Colored dots show the strategy's Enter / Exit signals on this timeframe (Enter = DI+ crosses above DI-; Exit = DI+ crosses below DI-; toggle under Indicators); bold ▲ / ▼ arrows are trades that actually filled on BTC, including manual buys. Dashed red / green lines are automatic trend lines: swing tops joined to tops (resistance) and bottoms to bottoms (support), only while price hasn't closed through them. Small green ▲ / red ▼ mark each swing low / high on this timeframe (the lowest low / highest high within 5 candles on each side, shown once those 5 have closed); the dashed "support" and "resistance" lines are the latest ones and move whenever a new swing sets, and a square marks the first candle that closes through them. On the 6h chart, "HA reversal ▲" marks a red Heikin Ashi candle at a 5-day low followed by 3 green ones with no lower wick (since 2017, BTC was higher a week later 79% of the time, 14 cases); "HA reversal ▼" is the mirror at a 5-day high (higher a week later only 18% of the time, 11 cases). The bot sends an alert when one forms but doesn't trade on it.</p>
+      <p class="note">Scroll or drag to pan, pinch or scroll-wheel to zoom; older candles load automatically as you scroll left. Drag the bar under any chart to resize it. Click a drawing to select it: drag the line to move it or its end points to resize, and use its toolbar for color, thickness, style, extend, lock and delete. Colored dots show the strategy's Enter / Exit signals on this timeframe (Enter = DI+ crosses above DI-; Exit = DI+ crosses below DI-; toggle under Indicators); bold ▲ / ▼ arrows are trades that actually filled on BTC, including manual buys. Dashed red / green lines are automatic trend lines: swing tops joined to tops (resistance) and bottoms to bottoms (support), only while price hasn't closed through them. Small green ▲ / red ▼ mark each swing low / high on this timeframe (the lowest low / highest high within 5 candles on each side, shown once those 5 have closed); the dashed "support" and "resistance" lines are the latest ones and move whenever a new swing sets, and a square marks the first candle that closes through them.</p>
     </section>
 
     <!-- WATCHLIST -->
@@ -1183,23 +1183,6 @@ const Charts = (() => {
   // confirmed PIV candles later (no hindsight). The latest ones are the live support / resistance lines, redrawn
   // whenever a new swing sets; a square marks the first close through them ("support broke" / "resistance broke").
   let swingLines = [];
-  // 6h Heikin Ashi reversal (the same rule as the bot's alert, bot/strategy.py ha_reversals): a red HA candle with
-  // the lowest low of the last 20 candles, then 3 green ones with no lower wick (▲); or the mirror at a high (▼).
-  function haReversals() {
-    const b = st.bars, n = b.length - 1, h = ha(b), out = [], LOOK = 20;
-    const cleanUp = i => h[i].close > h[i].open && h[i].low >= h[i].open * (1 - 1e-9);
-    const cleanDn = i => h[i].close < h[i].open && h[i].high <= h[i].open * (1 + 1e-9);
-    for (let i = LOOK + 3; i < n; i++) {                   // closed candles only
-      const t = i - 3;
-      let lo = Infinity, hi = -Infinity;
-      for (let k = t - LOOK + 1; k <= t; k++) { lo = Math.min(lo, b[k].l); hi = Math.max(hi, b[k].h); }
-      if (cleanUp(i) && cleanUp(i - 1) && cleanUp(i - 2) && !cleanUp(t) && h[t].close < h[t].open && b[t].l <= lo)
-        out.push({time: b[i].t, position: "belowBar", color: "#12a150", shape: "arrowUp", text: "HA reversal ▲"});
-      if (cleanDn(i) && cleanDn(i - 1) && cleanDn(i - 2) && !cleanDn(t) && h[t].close > h[t].open && b[t].h >= hi)
-        out.push({time: b[i].t, position: "aboveBar", color: "#e5484d", shape: "arrowDown", text: "HA reversal ▼"});
-    }
-    return out;
-  }
   function swingMarks() {
     const b = st.bars, n = b.length - 1, K = PIV, out = [];
     let res = null, sup = null, below = false, above = false;
@@ -1226,7 +1209,6 @@ const Charts = (() => {
     const m = store.get("showSig", true) ? strategySignals() : [];
     swingLines.forEach(l => { try { main.series.price.removePriceLine(l); } catch (e) {} });
     swingLines = [];
-    if (st.tf === "6h" && store.get("haRev", true)) m.push(...haReversals());
     if (store.get("swings", true)) {
       const sw = swingMarks();
       m.push(...sw.out);
@@ -1532,14 +1514,12 @@ const Charts = (() => {
       `<h4>On the price chart</h4>${box("vol", "Volume")}${box("bb", "Bollinger Bands (20, 2)", "#7c5cff")}` +
       `<label><input type="checkbox" id="sig-toggle" ${store.get("showSig", true) ? "checked" : ""}>Strategy signals (Enter · Exit)<i style="background:#0ca678"></i></label>` +
       `<label><input type="checkbox" id="autotl-toggle" ${store.get("autoTL", true) ? "checked" : ""}>Auto trend lines (tops · bottoms)<i style="background:#e5484d"></i></label>` +
-      `<label><input type="checkbox" id="harev-toggle" ${store.get("haRev", true) ? "checked" : ""}>6h Heikin Ashi reversal (6h chart only)<i style="background:#12a150"></i></label>` +
       `<label><input type="checkbox" id="swing-toggle" ${store.get("swings", true) ? "checked" : ""}>Swing points ▲ support · ▼ resistance<i style="background:#12a150"></i></label>` +
       `<h4>Panels below</h4>` + Object.entries(PANES).map(([k, n]) => box(k, n)).join("");
     $$("#ind-pop input[data-ind]").forEach(i => i.onchange = () => { i.checked ? inds.add(i.dataset.ind) : inds.delete(i.dataset.ind); store.set("inds", [...inds]); rebuild(true); });
     $("#sig-toggle").onchange = e => { store.set("showSig", e.target.checked); markers(); };
     $("#autotl-toggle").onchange = e => { store.set("autoTL", e.target.checked); render(); };
     $("#swing-toggle").onchange = e => { store.set("swings", e.target.checked); markers(); };
-    $("#harev-toggle").onchange = e => { store.set("haRev", e.target.checked); markers(); };
   }
   $("#ind-btn").onclick = e => { e.stopPropagation(); $("#ind-menu").classList.toggle("open"); };
   function renderTest() {

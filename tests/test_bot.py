@@ -976,43 +976,6 @@ class TestPumps(unittest.TestCase):
         self.assertEqual(again.report()["stats"]["trades"], 1)
 
 
-class TestHaReversal(unittest.TestCase):
-    def candles(self):
-        return synthetic_candles(n=6000, seed=11, freq="6h", vol=0.012)
-
-    def test_matches_the_bench_study(self):
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bench"))
-        import ha_three
-        from di_smoothing import heikin_ashi
-        df = self.candles()
-        got = strategy.ha_reversals(df)
-        ha = heikin_ashi(df)
-        for side in ("bull", "bear"):
-            run = ha_three.pattern(ha, side)
-            turn = (((ha.close < ha.open) & (df.low <= df.low.rolling(20).min())) if side == "bull" else
-                    ((ha.close > ha.open) & (df.high >= df.high.rolling(20).max())))
-            want = run & turn.shift(3, fill_value=False)
-            self.assertTrue(want.any(), side)
-            self.assertTrue(((got == side) == want).all(), side)
-
-    def test_alerts_once_per_candle(self):
-        df = self.candles()
-        hits = strategy.ha_reversals(df)
-        last = hits[hits.notna()].index[-1]
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        cfg = make_cfg(tmp.name)
-        store = Store(cfg.db_path)
-        self.addCleanup(store.db.close)
-        client = FakeClient(candles={"6h": df.loc[:last]})
-        sent = []
-        with unittest.mock.patch.object(notify, "send", lambda c, t, m, **k: sent.append(t) or True):
-            self.assertEqual(run.ha_reversal_alert(cfg, client, store), hits[last])
-            self.assertIsNone(run.ha_reversal_alert(cfg, client, store))       # the same candle: no repeat
-        self.assertEqual(len(sent), 1)
-        self.assertIn("Heikin Ashi", sent[0])
-
-
 class FakeLiveExchange(FakeClient):
     """A signed-in exchange: real-account balances, LIMIT_MAKER / IOC orders, and a fixed amount of
     BTC for sale at the bid (so a maker-only order can fill partly)."""
@@ -1145,7 +1108,7 @@ class TestEnsemble(unittest.TestCase):
         with FakeTime(clock):
             results = run.run_once(self.cfg, client, sleeves, self.store)
         # daily candles come first (for the regime check) and the 1d sleeve reuses them
-        self.assertEqual(seen, ["1d", "4h", "8h", "12h", "6h"])   # 6h: the Heikin Ashi alert, after the sleeves
+        self.assertEqual(seen, ["1d", "4h", "8h", "12h"])
         for tf, (sig, action, _) in results.items():
             di = adx(candles[tf], 38, 9).iloc[-1]
             self.assertEqual(sig["readings"]["di_plus"], round(float(di.di_plus), 2))
