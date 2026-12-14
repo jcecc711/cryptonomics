@@ -42,6 +42,21 @@ def _tf_ints(text):
     return out
 
 
+def _pcts(text):
+    """'6,10,14,18' -> (0.06, 0.1, 0.14, 0.18)"""
+    out = []
+    for part in text.split(","):
+        if part.strip():
+            try:
+                v = float(part)
+            except ValueError:
+                raise SystemExit(f"BOT_DIP_LADDER is percents like 6,10,14,18, got {part.strip()!r}")
+            if not 0 < v < 100:
+                raise SystemExit(f"BOT_DIP_LADDER values must be between 0 and 100, got {v:g}")
+            out.append(round(v / 100, 6))
+    return tuple(out)
+
+
 def _bool(name, default):
     return os.environ.get(name, str(default)).strip().lower() in ("1", "true", "yes", "on")
 
@@ -105,6 +120,10 @@ class Config:
     short_contracts: int = 1                           # 0.01 BTC each
     short_cost: float = 0.0006                         # fee + slippage per side, estimate
     short_funding_apr: float = 0.10                    # holding cost per year, estimate
+    # tracked (not placed) dip ladder, see bot/ladder.py: after a sell, buy back in quarters 6/10/14/18% lower.
+    # BOT_DIP_LADDER="6,10,14,18" (percent), empty = off. No dip buys from day 540 to BOT_DIP_BLOCK_END.
+    dip_ladder: tuple = (0.06, 0.10, 0.14, 0.18)
+    dip_block_end: int = 1000
     alert_email: str = ""                              # email alerts go here; empty = off
     smtp_host: str = "smtp.gmail.com"
     smtp_port: int = 587                               # 587 = STARTTLS, 465 = SSL
@@ -161,6 +180,8 @@ def load():
         short_tracker=e("BOT_SHORT_TRACKER", "on").lower() in ("on", "true", "1", "yes"),
         short_contracts=int(e("BOT_SHORT_CONTRACTS", 1)),
         short_funding_apr=float(e("BOT_SHORT_FUNDING_APR", 0.10)),
+        dip_ladder=_pcts(e("BOT_DIP_LADDER", "6,10,14,18")),
+        dip_block_end=int(e("BOT_DIP_BLOCK_END", 1000)),
         alert_email=e("BOT_ALERT_EMAIL", ""),
         smtp_host=e("BOT_SMTP_HOST", "smtp.gmail.com"),
         smtp_port=int(e("BOT_SMTP_PORT", 587)),

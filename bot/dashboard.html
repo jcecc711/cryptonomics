@@ -405,6 +405,12 @@ td.num, th.num { text-align: right; }
         <div id="shorts"></div>
         <p class="note">What a Coinbase BTC futures short (0.01 BTC contracts) would be doing under the "8h + 4h agree" rule: short while the 4h and 8h both have DI- on top, closed when the 4h DI+ crosses back above DI-. No orders are placed; fees and funding are estimates.</p>
       </div>
+      <div class="panel" style="margin-bottom:16px" id="dl-panel" hidden>
+        <div class="phead"><h2><span class="ic" style="background:var(--g3)"><svg><use href="#i-trend"/></svg></span>Dip ladder <span class="tag">LIVE</span></h2>
+          <div class="act"><span class="muted" id="dl-asof"></span></div></div>
+        <div id="ladder"></div>
+        <p class="note">The sleeves trade this: each sells on its DI rule as before, then buys back a quarter of its money at each of 6%, 10%, 14% and 18% under its sell price (or on the next DI cross up if price never dips that far). The price is checked every 5 minutes. No dip buys in the crash stretch, days 540&ndash;1000 after a halving. "vs plain DI" replays the old rule on the same candles and compares BTC held, so you can see whether the ladder is earning its keep.</p>
+      </div>
       <div class="sleeves" id="sleeves"></div>
       <div class="grid2">
         <div class="panel">
@@ -627,7 +633,7 @@ async function refresh() {
   $("#side-mode").innerHTML = `<span class="badge ${s.mode === "live" ? "b-live" : "b-paper"}">${s.mode.toUpperCase()} TRADING</span>`;
   $("#kill").hidden = !s.kill_switch;
   $("#side-run").textContent = s.last_run ? "Last run " + new Date(toSec(s.last_run.time) * 1000).toLocaleString() : "Not run yet";
-  renderRegime(); renderShorts(); renderOverview(); renderTrades(); renderActivity(); renderSettings();
+  renderRegime(); renderShorts(); renderLadder(); renderOverview(); renderTrades(); renderActivity(); renderSettings();
   Equity.update(); Charts.markers();
   notifyNew(prev, s);
 }
@@ -658,6 +664,24 @@ function renderShorts() {
       `</tbody></table></div><div class="muted" style="margin-top:6px">Closed shorts: ${st.closed.length}, total ${sgn(st.realized)} (est.)</div>`;
   }
   $("#shorts").innerHTML = html;
+}
+
+function renderLadder() {
+  const st = S.status && S.status.dip_ladder, panel = $("#dl-panel");
+  panel.hidden = !st || !st.summary; if (panel.hidden) return;
+  const d = x => new Date(x.replace(" ", "T") + "Z").toLocaleString(undefined, {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"});
+  $("#dl-asof").textContent = "since " + d(st.started) + " · updated " + d(st.updated);
+  const r = x => x == null ? "–" : (x >= 1 ? "+" : "−") + Math.abs(100 * (x - 1)).toFixed(1) + "%";
+  const t = st.total;
+  let html = `<div class="sh-grid"><div><div class="muted">Ladder vs plain DI</div><b class="${t.ratio >= 1 ? "good" : "bad"}" style="font-size:20px">${r(t.ratio)} BTC</b><div class="muted">${t.ladder_btc.toFixed(6)} vs ${t.base_btc.toFixed(6)} BTC</div></div>
+    <div><div class="muted">Dip buys</div><b>${st.dips_blocked ? "Paused" : "On"}</b><div class="muted">${st.dips_blocked ? "crash stretch, until " + st.block_ends : "outside the crash stretch"}</div></div>
+    <div><div class="muted">BTC now</div><b>${price(st.price)}</b></div></div>`;
+  html += `<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Sleeve</th>` + st.rungs.map(x => `<th class="num">${Math.round(x * 100)}% rung</th>`).join("") + `<th class="num">vs plain DI</th></tr></thead><tbody>` +
+    Object.entries(st.summary).map(([tf, s]) => `<tr><td>${tf}</td>` + st.rungs.map(x => { const g = s.rungs[String(x)] || Object.values(s.rungs)[st.rungs.indexOf(x)];
+      return `<td class="num">${g.held ? "holding from " + price(g.entry) : g.level ? "buys at " + price(g.level) : "waits for DI"}</td>`; }).join("") +
+      `<td class="num ${s.ratio >= 1 ? "good" : "bad"}">${r(s.ratio)}</td></tr>`).join("") + `</tbody></table></div>`;
+  if (st.events.filter(e => e.book !== "base").length) html += `<div class="muted" style="margin-top:6px">Recent: ` + st.events.filter(e => e.book !== "base").slice(0, 5).map(e => `${e.tf} ${Math.round(e.book * 100)}% ${e.side.toLowerCase()} ${price(e.price)} (${d(e.time)})`).join(" · ") + `</div>`;
+  $("#ladder").innerHTML = html;
 }
 
 function renderRegime() {

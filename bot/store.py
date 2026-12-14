@@ -74,6 +74,16 @@ class Store:
             self.db.execute("INSERT INTO trades (strategy, entry_time, entry_price, qty, cost_usd)"
                             " VALUES (?,?,?,?,?)", (strategy, now(), entry_price, qty, cost_usd))
 
+    def add_to_trade(self, strategy, price, qty, cost_usd):
+        """A further buy into the open trade (a dip-ladder rung): the entry becomes the average."""
+        t = self.current_trade(strategy)
+        if not t:
+            return self.open_trade(strategy, price, qty, cost_usd)
+        q = t["qty"] + qty
+        with self.db:
+            self.db.execute("UPDATE trades SET qty=?, cost_usd=?, entry_price=? WHERE id=?",
+                            (q, t["cost_usd"] + cost_usd, (t["entry_price"] * t["qty"] + price * qty) / q, t["id"]))
+
     def current_trade(self, strategy):
         row = self.db.execute("SELECT * FROM trades WHERE strategy=? AND exit_time IS NULL"
                               " ORDER BY id DESC LIMIT 1", (strategy,)).fetchone()

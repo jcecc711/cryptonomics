@@ -8,6 +8,8 @@
 The ensemble: each strategy in BOT_STRATEGIES (DI cross and ADX-14 trigger)
 runs on each timeframe in BOT_TIMEFRAMES (8h, 12h, 1d), each pair as a
 sleeve with an equal share of the money and its own cash and BTC. Paper is the default.
+Each DI sleeve trades a dip ladder (BOT_DIP_LADDER): after a sell, its money buys back in
+quarters 6/10/14/18% lower, or on the next DI cross up (bench/dip_ladder.py).
 Create data/STOP to stop all new orders.
 """
 import dataclasses
@@ -17,7 +19,9 @@ import sys
 import time
 from decimal import Decimal
 
-from . import clients, config, notify, regime, shorts, strategy
+import pandas as pd
+
+from . import clients, config, ladder, notify, regime, shorts, strategy
 from .binanceus import BinanceUS
 from .broker import LiveBroker, PaperBroker
 from .execution import execute
@@ -77,6 +81,8 @@ class Sleeve:
         if key not in filters_cache:
             filters_cache[key] = client.klines(self.cfg.symbol, self.tf)
         sig = self.evaluate(filters_cache[key])
+        if self.kind == "di" and self.cfg.dip_ladder:
+            return self.ladder_step(client, filters_cache, sig)
         trade = self.store.current_trade(self.name)
         action = self.decide(sig, trade is not None)
         note = ""
@@ -118,6 +124,151 @@ class Sleeve:
         self.store.record_signal(self.name, sig, action or ("HOLD" if self.store.current_trade(self.name) else "WAIT"),
                                  note)
         return sig, action, note
+
+    # -- dip ladder: the sleeve's money in rungs that buy back on dips (bot/ladder.py, bench/dip_ladder.py) --
+    @property
+    def rung_names(self):
+        return [f"{x:g}" for x in self.cfg.dip_ladder]
+
+    def rungs(self, up=None):
+        """Rung state; seeded from the sleeve as it stands (holding or not, last sell price, armed).
+        A first run mid-uptrend waits for a fresh cross, as the plain rule does."""
+        r = self.store.get(f"{self.name}.rungs")
+        if r is None or sorted(r) != sorted(self.rung_names):
+            trade = self.store.current_trade(self.name)
+            last = self.store.rows("SELECT exit_price FROM trades WHERE strategy=? AND exit_time IS NOT NULL"
+                                   " ORDER BY id DESC LIMIT 1", self.name)
+            armed = self.store.get(f"{self.name}.state")
+            units = self._split(self.btc, len(self.rung_names)) if trade else [Decimal(0)] * len(self.rung_names)
+            r = {n: {"held": bool(trade), "units": str(u), "entry": trade["entry_price"] if trade else 0.0,
+                     "x": last[0]["exit_price"] if last else None,
+                     "armed": (self.cfg.join_open_trend or not up) if armed is None else bool(armed),
+                     "seen_up": bool(trade)} for n, u in zip(self.rung_names, units)}
+            self.store.set(f"{self.name}.rungs", r)
+        return r
+
+    @staticmethod
+    def _split(qty, n):
+        part = (qty / n).quantize(Decimal("0.00000001"), rounding="ROUND_DOWN")
+        return [part] * (n - 1) + [qty - part * (n - 1)]
+
+    def rung_plan(self, up, price, close_1h, days, dips_only=False):
+        """(sells, buys): rung names with reasons. `up`: DI+ on top (None on the 5-minute dip check);
+        `days`: days since the last halving (None if unknown: no bear window, no dip pause)."""
+        r = self.rungs(up)
+        on = self.cfg.bear_filter == "halving" and days is not None
+        bear = on and regime.BEAR_START <= days <= regime.BEAR_END
+        blocked = on and regime.BEAR_START <= days < self.cfg.dip_block_end
+        sells, buys = {}, {}
+        for n, g in r.items():
+            if g["held"]:
+                if dips_only:
+                    continue
+                g["seen_up"] = g["seen_up"] or up
+                if bear:
+                    sells[n] = "bear filter: exiting (halving-cycle bear window)"
+                elif self.cfg.stop_pct and close_1h is not None and close_1h < g["entry"] * (1 - self.cfg.stop_pct):
+                    sells[n] = f"stop: 1h close {close_1h:,.2f} under {g['entry'] * (1 - self.cfg.stop_pct):,.2f}"
+                elif g["seen_up"] and not up:
+                    sells[n] = "DI- crossed on top"
+                continue
+            if not dips_only and not up:
+                g["armed"] = True
+            if bear:
+                if not dips_only and up and g["armed"]:
+                    self._skipped = "bear filter: skipped a buy signal (halving-cycle bear window)"
+                continue
+            if g["x"] and not blocked and price <= g["x"] * (1 - float(n)):
+                buys[n] = f"dip: {price:,.2f} is {float(n):.0%}+ under the {g['x']:,.2f} sell"
+            elif not dips_only and up and g["armed"]:
+                buys[n] = "DI+ crossed on top"
+        self.store.set(f"{self.name}.rungs", r)
+        return sells, buys
+
+    def ladder_trade(self, client, filters_cache, sells, buys, up):
+        """Sell the selling rungs' BTC in one order, then buy for the buying rungs in one order."""
+        r, notes, acted = self.rungs(), [], []
+        if "filters" not in filters_cache:
+            filters_cache["filters"] = client.filters(self.cfg.symbol)
+        filters = filters_cache["filters"]
+        if sells:
+            qty = min(sum(Decimal(r[n]["units"]) for n in sells), self.btc, self.broker.balances()[1])
+            f = execute("SELL", qty, self.broker, filters, self.store, self.cfg, self.name)
+            if f.base > 0:
+                self.set_balances(self.cash + f.quote - f.fee_quote, self.btc - f.base)
+                done = f.base >= qty * Decimal("0.99")
+                for n in sells:
+                    g = r[n]
+                    if done:
+                        g.update(held=False, units="0", x=f.avg_price, armed=not up)
+                    else:   # part filled: each selling rung keeps its share of what's left
+                        g["units"] = str(Decimal(g["units"]) * (1 - f.base / qty))
+                if not any(g["held"] for g in r.values()):
+                    self.store.close_trade(self.name, f.avg_price, float(f.quote) - f.fee_usd)
+                else:
+                    self.store.split_close(self.name, float(f.base), f.avg_price)
+                acted.append("SELL")
+                notes.append(f"sold {f.base} at {f.avg_price:,.2f} ({', '.join(f'{float(n):.0%} rung: {w}' for n, w in sells.items())})")
+            else:
+                acted.append("SELL")
+                notes.append("sell did not fill")
+        if buys:
+            flat = sum(1 for g in r.values() if not g["held"])
+            if self.store.get(f"{MANUAL}.handover"):
+                adopted = adopt_manual_share(self, client)
+                if adopted:   # the handed-over BTC fills every flat rung at today's price
+                    t = self.store.current_trade(self.name)
+                    held_units = sum(Decimal(g["units"]) for g in r.values() if g["held"])
+                    parts = self._split(self.btc - held_units, flat)
+                    for (n, g), u in zip([(n, g) for n, g in r.items() if not g["held"]], parts):
+                        g.update(held=True, units=str(u), entry=t["entry_price"], seen_up=bool(up))
+                    self.store.set(f"{self.name}.rungs", r)
+                    return "BUY", adopted
+            budget = min(self.cash * len(buys) / flat, self.broker.balances()[0], Decimal(str(self.cfg.max_order_usd)))
+            f = execute("BUY", budget, self.broker, filters, self.store, self.cfg, self.name)
+            if f.base > 0:
+                got = f.base - f.fee_base
+                self.set_balances(self.cash - f.quote - f.fee_quote, self.btc + got)
+                self.store.add_to_trade(self.name, f.avg_price, float(got), float(f.quote) + f.fee_usd)
+                for n, u in zip(buys, self._split(got, len(buys))):
+                    r[n].update(held=True, units=str(u), entry=f.avg_price, seen_up=bool(up))
+                acted.append("BUY")
+                notes.append(f"bought {f.base} at {f.avg_price:,.2f} ({', '.join(f'{float(n):.0%} rung: {w}' for n, w in buys.items())})")
+            elif budget > 1:
+                acted.append("BUY")
+                notes.append("buy did not fill")
+            else:
+                notes.append(f"buy signal ({', '.join(f'{float(n):.0%}' for n in buys)} rungs) but no cash to spend")
+        self.store.set(f"{self.name}.rungs", r)
+        return ("/".join(acted) or None), "; ".join(notes)
+
+    def ladder_step(self, client, filters_cache, sig):
+        up = sig["trend_up"]
+        self.store.set(f"{self.name}.up", up)
+        if ("candles", "1h") not in filters_cache:
+            filters_cache[("candles", "1h")] = client.klines(self.cfg.symbol, "1h", limit=3)
+        h1 = filters_cache[("candles", "1h")]
+        close = float(h1.close.iloc[-1])
+        if "mid" not in filters_cache:
+            bid, ask = client.book(self.cfg.symbol)
+            filters_cache["mid"] = float((bid + ask) / 2)
+        reg = filters_cache.get("regime")
+        self._skipped = None
+        sells, buys = self.rung_plan(up, filters_cache["mid"], close, reg["days_since_halving"] if reg else None)
+        action, note = None, self._skipped
+        if (sells or buys) and filters_cache.get("price_guard"):
+            note = f"price guard: {filters_cache['price_guard']}; skipped the ladder's orders"
+        elif (sells or buys) and self.cfg.stop_file.exists():
+            note = f"kill switch ({self.cfg.stop_file.name}) is on, skipped the ladder's orders"
+        elif sells or buys:
+            action, note = self.ladder_trade(client, filters_cache, sells, buys, up)
+        held = sum(g["held"] for g in self.rungs().values())
+        self.store.record_signal(self.name, sig, action or ("HOLD" if held else "WAIT"), note or "")
+        return sig, action, note
+
+    def ladder_levels(self):
+        """Dip buy levels of the rungs in cash: {rung: price}."""
+        return {n: g["x"] * (1 - float(n)) for n, g in self.rungs().items() if not g["held"] and g["x"]}
 
     def trade(self, action, trade, filters):
         quote, base = self.broker.balances()
@@ -483,6 +634,11 @@ def _run_once(cfg, client, sleeves, store):
             track_short(cfg, client, store, cache, price, ts)
         except Exception:
             log.exception("short tracker failed this run")
+    if cfg.dip_ladder:
+        try:
+            track_ladder(cfg, client, store, sleeves, results, price, ts)
+        except Exception:
+            log.exception("dip ladder tracker failed this run")
     for s in sleeves:   # errors and kill-switch skips: alert when they start, not every hour
         note = results[s.name][2] or ""
         problem = note if note.startswith(("error:", "kill switch")) else None
@@ -524,6 +680,43 @@ def track_short(cfg, client, store, cache, price, ts):
                     f"${t['exit']:,.0f} after {t['days']:.1f} days: {t['pct']:+.1f}% on the short, "
                     f"net ${t['net']:+,.2f} after estimated fees and funding.", priority="high",
                     tags=("chart_with_upwards_trend",))
+
+
+def track_ladder(cfg, client, store, sleeves, results, price, ts):
+    up = {s.tf: results[s.name][0]["trend_up"] for s in sleeves if s.kind == "di" and results[s.name][0]}
+    if len(up) != sum(s.kind == "di" for s in sleeves):
+        log.warning("dip ladder: a sleeve has no reading this run; skipped")
+        return
+    events, st = ladder.step(cfg, store, client.klines(cfg.symbol, "1h", limit=ladder.BACKLOG + 2), up, price, ts)
+    t = st["total"]
+    log.info("dip ladder (tracked): %.6f BTC vs %.6f for the plain DI rule (%.3fx)",
+             t["ladder_btc"], t["base_btc"], t["ratio"])
+    if events:
+        lines = [f"{e['tf']} {float(e['book']):.0%} rung: {e['side']} at ${e['price']:,.0f} ({e['why']})" for e in events]
+        notify.send(cfg, f"Dip ladder: {len(events)} tracked trade{'s' if len(events) > 1 else ''} (not placed)",
+                    "\n".join(lines) + f"\nLadder {t['ladder_btc']:.6f} BTC vs plain DI {t['base_btc']:.6f} "
+                    f"({t['ratio']:.3f}x). BTC ${price:,.0f}", tags=("ladder",))
+
+
+def dip_check(cfg, client, sleeves, store):
+    """Every 5 minutes: buy any rung whose dip level the live price has reached."""
+    rule = [s for s in sleeves if s.kind == "di"]
+    if not cfg.dip_ladder or not any(s.ladder_levels() for s in rule) or cfg.stop_file.exists():
+        return []
+    bid, ask = client.book(cfg.symbol)
+    price = float((bid + ask) / 2)
+    done, cache, days = [], {}, ladder.days_since_halving(pd.Timestamp(now()))
+    for s in rule:
+        _, buys = s.rung_plan(store.get(f"{s.name}.up"), price, None, days, dips_only=True)
+        if buys:
+            action, note = s.ladder_trade(client, cache, {}, buys, store.get(f"{s.name}.up"))
+            log.info("%s dip ladder: %s", s.name, note)
+            done.append((s.name, action, note))
+    if done:
+        notify.send(cfg, f"Dip ladder buy ({cfg.mode.upper()})",
+                    "\n".join(f"{n}: {note}" for n, _, note in done) + f"\nBTC ${price:,.0f}",
+                    priority="high", tags=("chart_with_upwards_trend",))
+    return done
 
 
 def buy_triggers(store):
@@ -579,6 +772,12 @@ def loop(cfg, client, sleeves, store, every_sec=3600):
                         buy_trigger_check(cfg, client, sleeves, store)
                 except Exception:
                     log.exception("buy trigger check failed")
+            if cfg.dip_ladder:
+                try:
+                    with trade_lock(cfg):
+                        dip_check(cfg, client, sleeves, store)
+                except Exception:
+                    log.exception("dip ladder check failed")
         time.sleep(max(0, next_run - time.time()))
 
 

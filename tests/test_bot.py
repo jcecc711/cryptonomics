@@ -20,7 +20,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bench"))  # bench uses flat imports
 from bench.exits import signals as bench_signals
 from bench.indicators import adx, ema
-from bot import notify, pumps, run, shorts, stocks, strategy, web
+from bot import ladder, notify, pumps, run, shorts, stocks, strategy, web
 from bot.binanceus import BinanceError, Filters, sign
 from bot.broker import PaperBroker
 from bot.config import Config
@@ -527,6 +527,12 @@ class TestRunOnce(unittest.TestCase):
 
 
 class TestProtection(TestRunOnce):
+    def set_rung_entry(self, price):
+        r = self.store.get("1d.rungs")
+        for g in r.values():
+            g["entry"] = price
+        self.store.set("1d.rungs", r)
+
     def scaled_client(self, last_close):
         """A fake book at the candles' own price level (so the price guard sees a normal market)."""
         px = f"{last_close:.2f}"
@@ -538,13 +544,14 @@ class TestProtection(TestRunOnce):
         last = float(self.candles.close.iloc[-1])
         with self.store.db:   # pretend the entry was 10% above where the market closed (DI+ is still on top)
             self.store.db.execute("UPDATE trades SET entry_price=? WHERE id=?", (last / 0.90, t["id"]))
+        self.set_rung_entry(last / 0.90)
         _, action, note = self.run_once()["1d"]
         self.assertEqual(action, "SELL")
         self.assertIn("stop: 1h close", note)
         self.assertIsNone(self.store.current_trade("1d"))
         _, action, _ = self.run_once()["1d"]
         self.assertIsNone(action)                       # DI+ still on top, but no buying straight back
-        self.assertFalse(self.store.get("1d.state"))    # waits for DI+ to cross again
+        self.assertFalse(any(g["armed"] for g in self.store.get("1d.rungs").values()))   # waits for a fresh cross
 
     def test_stop_ignores_a_close_above_the_level_and_can_be_switched_off(self):
         self.run_once()
@@ -552,9 +559,11 @@ class TestProtection(TestRunOnce):
         last = float(self.candles.close.iloc[-1])
         with self.store.db:
             self.store.db.execute("UPDATE trades SET entry_price=? WHERE id=?", (last / 0.95, t["id"]))   # down 5%
+        self.set_rung_entry(last / 0.95)
         self.assertIsNone(self.run_once()["1d"][1])
         with self.store.db:
             self.store.db.execute("UPDATE trades SET entry_price=? WHERE id=?", (last / 0.5, t["id"]))
+        self.set_rung_entry(last / 0.5)
         self.cfg.stop_pct = 0
         self.assertIsNone(self.run_once()["1d"][1])     # off: only the DI exit sells
 
@@ -725,6 +734,152 @@ class TestShortTracker(unittest.TestCase):
         self.assertIsNotNone(st["open"])
         self.assertTrue(any(s.startswith("SHORT 0.01 BTC (tracked, not placed)") for s in sent), sent)
         self.assertEqual(self.store.rows("SELECT * FROM orders"), [])     # nothing is ever placed
+
+
+class TestDipLadder(unittest.TestCase):
+    T = pd.Timestamp("2027-06-01")          # outside the bear window and the dip pause
+    PAUSED = pd.Timestamp("2026-12-20")     # day 974: after the bear window, before day 1000
+
+    def test_dip_buy_fills_at_the_level_and_the_base_does_not(self):
+        b = ladder.new_book(250.0, x=100_000.0, armed=False)
+        e = ladder.step_book(b, 0.10, self.T, 95_000, 89_000, 92_000, up=False, stop=0.08, block_end=1000)
+        self.assertEqual((e["side"], e["price"]), ("BUY", 90_000))
+        self.assertAlmostEqual(b["units"], 250 * (1 - ladder.COST) / 90_000)
+        base = ladder.new_book(1000.0, x=100_000.0, armed=False)
+        self.assertIsNone(ladder.step_book(base, 0.0, self.T, 95_000, 89_000, 92_000, False, 0.08, 1000))
+
+    def test_gap_under_the_level_fills_at_the_open(self):
+        b = ladder.new_book(250.0, x=100_000.0)
+        e = ladder.step_book(b, 0.06, self.T, 90_000, 88_000, 89_000, False, 0.08, 1000)
+        self.assertEqual(e["price"], 90_000)
+
+    def test_no_dip_buys_in_the_crash_stretch_or_bear_window(self):
+        for t in (self.PAUSED, pd.Timestamp("2026-06-01")):
+            b = ladder.new_book(250.0, x=100_000.0)
+            self.assertIsNone(ladder.step_book(b, 0.10, t, 80_000, 70_000, 75_000, False, 0.08, 1000))
+            self.assertFalse(b["held"])
+
+    def test_falls_back_to_a_fresh_di_cross(self):
+        b = ladder.new_book(250.0, x=100_000.0, armed=True)
+        e = ladder.step_book(b, 0.18, self.T, 105_000, 104_000, 106_000, True, 0.08, 1000)
+        self.assertEqual((e["side"], e["price"], e["why"]), ("BUY", 106_000, "DI cross up"))
+
+    def test_dip_bought_rung_holds_until_a_fresh_cross_down_or_the_stop(self):
+        b = ladder.new_book(250.0, x=100_000.0)
+        ladder.step_book(b, 0.10, self.T, 92_000, 89_000, 91_000, False, 0.08, 1000)      # bought while DI- leads
+        self.assertIsNone(ladder.step_book(b, 0.10, self.T, 91_000, 89_500, 90_500, False, 0.08, 1000))
+        self.assertIsNone(ladder.step_book(b, 0.10, self.T, 91_000, 90_000, 95_000, True, 0.08, 1000))
+        e = ladder.step_book(b, 0.10, self.T, 95_000, 94_000, 94_500, False, 0.08, 1000)
+        self.assertEqual((e["side"], e["why"]), ("SELL", "DI cross down"))
+        self.assertEqual(b["x"], 94_500)
+        b = ladder.new_book(250.0, x=100_000.0)
+        ladder.step_book(b, 0.10, self.T, 92_000, 89_000, 91_000, False, 0.08, 1000)
+        e = ladder.step_book(b, 0.10, self.T, 85_000, 81_000, 82_000, False, 0.08, 1000)   # 82k < 90k x 0.92
+        self.assertEqual(e["why"], "stop")
+
+    def test_pct_parser(self):
+        from bot.config import _pcts
+        self.assertEqual(_pcts("6, 10,14,18"), (0.06, 0.1, 0.14, 0.18))
+        self.assertEqual(_pcts(""), ())
+        with self.assertRaises(SystemExit):
+            _pcts("6,x")
+
+    def test_run_once_tracks_without_orders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = make_cfg(tmp, timeframes=("4h", "1d"), short_tracker=False)
+            candles = ensemble_candles()
+            store = Store(cfg.db_path)
+            client = FakeClient(candles=candles)
+            _, sleeves, _ = run.make(cfg, client, store)
+            with unittest.mock.patch("bot.notify.send", lambda *a, **k: None):
+                run.run_once(cfg, client, sleeves, store)
+            st = store.get("dip_ladder")
+            self.assertEqual(set(st["summary"]), {"4h", "1d"})
+            self.assertEqual(st["rungs"], [0.06, 0.1, 0.14, 0.18])
+            self.assertAlmostEqual(st["total"]["ratio"], 1.0)        # same start, nothing replayed yet
+            self.assertEqual(st["last_hour"], str(candles["1h"].index[-1]))
+            self.assertEqual([o for o in store.rows("SELECT * FROM orders") if o["strategy"] not in ("4h", "1d")], [])
+            store.db.close()
+
+
+class TestLiveDipLadder(unittest.TestCase):
+    """The sleeves trade the ladder: rungs sell together on the DI rule and buy back on their own dips."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cfg = make_cfg(self.tmp.name, short_tracker=False, paper_start_usd=1000)
+        self.store = Store(self.cfg.db_path)
+        self.clock = Clock()
+        self.fake_time = FakeTime(self.clock)          # order waits take no real time
+
+    def tearDown(self):
+        self.fake_time.__exit__()
+        self.store.db.close()
+        self.tmp.cleanup()
+
+    def sleeve(self, px):
+        client = FakeClient([(0, f"{px:.2f}", f"{px + 0.01:.2f}")], clock=self.clock)
+        _, sleeves, _ = run.make(self.cfg, client, self.store)
+        run.fund(sleeves)
+        return client, sleeves
+
+    def test_rungs_buy_back_on_their_own_dips(self):
+        client, sleeves = self.sleeve(98.0)
+        s = sleeves[0]
+        r = s.rungs(up=False)
+        for g in r.values():
+            g["x"] = 110.0                     # last sold at 110: levels 103.4, 99, 94.6, 90.2; price 98
+        self.store.set("1d.rungs", r)
+        self.store.set("1d.up", False)
+        with unittest.mock.patch("bot.run.now", lambda: "2027-06-01 00:00:00"), \
+             unittest.mock.patch("bot.notify.send", lambda *a, **k: None):
+            done = run.dip_check(self.cfg, client, sleeves, self.store)
+        self.assertEqual(len(done), 1)
+        r = self.store.get("1d.rungs")
+        self.assertEqual({n: g["held"] for n, g in r.items()}, {"0.06": True, "0.1": True, "0.14": False, "0.18": False})
+        self.assertAlmostEqual(float(s.cash), 500, delta=1)            # two of four rungs spent their half
+        t = self.store.current_trade("1d")
+        self.assertAlmostEqual(t["qty"], float(s.btc), places=6)
+        self.assertAlmostEqual(sum(float(g["units"]) for g in r.values()), float(s.btc), places=8)
+        # a deeper dip fills the next rung, into the same trade
+        client.books = [(0, D("94.00"), D("94.01"))]
+        with unittest.mock.patch("bot.run.now", lambda: "2027-06-01 00:05:00"), \
+             unittest.mock.patch("bot.notify.send", lambda *a, **k: None):
+            run.dip_check(self.cfg, client, sleeves, self.store)
+        r = self.store.get("1d.rungs")
+        self.assertTrue(r["0.14"]["held"] and not r["0.18"]["held"])
+        self.assertAlmostEqual(float(s.cash), 250, delta=1)
+        self.assertEqual(len(self.store.rows("SELECT * FROM trades")), 1)
+
+    def test_no_dip_buys_in_the_crash_stretch(self):
+        client, sleeves = self.sleeve(50.0)
+        r = sleeves[0].rungs(up=False)
+        for g in r.values():
+            g["x"] = 110.0
+        self.store.set("1d.rungs", r)
+        with unittest.mock.patch("bot.run.now", lambda: "2026-12-20 00:00:00"):     # day 974
+            self.assertEqual(run.dip_check(self.cfg, client, sleeves, self.store), [])
+        self.assertIsNone(self.store.current_trade("1d"))
+
+    def test_all_rungs_sell_together_on_the_cross_down(self):
+        client, sleeves = self.sleeve(98.0)
+        s = sleeves[0]
+        r = s.rungs(up=False)
+        for g in r.values():
+            g["x"] = 110.0
+        self.store.set("1d.rungs", r)
+        self.store.set("1d.up", True)
+        with unittest.mock.patch("bot.run.now", lambda: "2027-06-01 00:00:00"), \
+             unittest.mock.patch("bot.notify.send", lambda *a, **k: None):
+            run.dip_check(self.cfg, client, sleeves, self.store)        # 6% and 10% rungs buy, DI+ on top
+        sells, buys = s.rung_plan(False, 98.0, 98.0, 1100)           # DI- back on top
+        self.assertEqual(set(sells), {"0.06", "0.1"})
+        self.assertEqual(buys, {})
+        action, note = s.ladder_trade(client, {}, sells, buys, False)
+        self.assertEqual(action, "SELL")
+        self.assertIsNone(self.store.current_trade("1d"))
+        self.assertLess(s.btc, Decimal("0.00001"))          # only dust under the lot size is left
+        r = self.store.get("1d.rungs")
+        self.assertTrue(all(not g["held"] and g["x"] for g in r.values()))
 
 
 class TestManualPosition(unittest.TestCase):
@@ -1163,7 +1318,8 @@ class TestEnsemble(unittest.TestCase):
         with FakeTime(clock):
             results = run.run_once(self.cfg, client, sleeves, self.store)
         # daily candles come first (for the regime check) and the 1d sleeve reuses them
-        self.assertEqual(seen, ["1d", "4h", "8h", "12h"])
+        # (1h: the last close for the stop, then the dip ladder tracker's replay)
+        self.assertEqual(seen, ["1d", "4h", "1h", "8h", "12h", "1h"])
         for tf, (sig, action, _) in results.items():
             di = adx(candles[tf], self.cfg.di_for(tf), 9).iloc[-1]
             self.assertEqual(sig["readings"]["di_plus"], round(float(di.di_plus), 2))
