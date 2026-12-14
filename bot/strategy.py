@@ -96,3 +96,34 @@ def summary_adx(sig, trade, price):
     if sig["trend_up"]:
         return f"{head}. In cash; DI+ leads, waiting for ADX to rise through {r['level']:g}."
     return f"{head}. In cash; waiting for DI+ to lead and ADX to rise through {r['level']:g}."
+
+
+# -- 6h Heikin Ashi reversal (an alert only; no sleeve trades on it) ---------------
+
+def heikin_ashi(df):
+    c = (df.open + df.high + df.low + df.close) / 4
+    o = [(df.open.iloc[0] + df.close.iloc[0]) / 2]
+    for x in c.iloc[:-1]:
+        o.append((o[-1] + x) / 2)
+    o = pd.Series(o, df.index)
+    return pd.DataFrame({"open": o, "high": pd.concat([df.high, o, c], axis=1).max(axis=1),
+                         "low": pd.concat([df.low, o, c], axis=1).min(axis=1), "close": c})
+
+
+def ha_reversals(candles, look=20, n=3):
+    """Per candle: "bull" where n clean green Heikin Ashi candles in a row (no lower wick) have just followed a
+    red one with the lowest low of the last `look` candles; "bear" for the mirror (n clean reds with no upper
+    wick right after a green one with the highest high); else None. Tested in bench/ha_three.py: on the 6h
+    chart since 2017 a week later BTC was higher 79% of the time after "bull" (14 cases), 18% after "bear" (11)."""
+    ha = heikin_ashi(candles)
+    green, red = ha.close > ha.open, ha.close < ha.open
+    clean_up = green & (ha.low >= ha.open * (1 - 1e-9))
+    clean_dn = red & (ha.high <= ha.open * (1 + 1e-9))
+    out = pd.Series(None, index=candles.index, dtype=object)
+    for side, clean, turn in (
+            ("bull", clean_up, red & (candles.low <= candles.low.rolling(look).min())),
+            ("bear", clean_dn, green & (candles.high >= candles.high.rolling(look).max()))):
+        run = clean.rolling(n).sum() == n
+        hit = run & ~run.shift(1, fill_value=False) & turn.shift(n, fill_value=False)
+        out[hit] = side
+    return out

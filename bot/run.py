@@ -448,6 +448,10 @@ def _run_once(cfg, client, sleeves, store):
         problem = note if note.startswith(("error:", "kill switch")) else None
         notify.once_per_change(cfg, store, f"problem.{s.name}", problem, f"{s.name} sleeve: needs a look",
                                problem or "", priority="high", tags=("warning",))
+    try:
+        ha_reversal_alert(cfg, client, store)
+    except Exception:
+        log.exception("6h Heikin Ashi check failed this run")
     if cache.get("regime"):
         r = cache["regime"]
         notify.once_per_change(cfg, store, "regime", r["call"], f"Market regime: {r['call']}",
@@ -457,6 +461,30 @@ def _run_once(cfg, client, sleeves, store):
         log.info("regime: %s (%s, day %s of the halving cycle)", cache["regime"]["call"],
                  cache["regime"]["phase"], cache["regime"]["days_since_halving"])
     return results
+
+
+HA_ODDS = {"bull": ("▲ 6h Heikin Ashi reversal up", "a red candle at a 5-day low, then 3 green with no lower wick",
+                    "Since 2017 (14 times) BTC was higher a week later 79% of the time, +4.9% on average"),
+           "bear": ("▼ 6h Heikin Ashi reversal down", "a green candle at a 5-day high, then 3 red with no upper wick",
+                    "Since 2017 (11 times) BTC was higher a week later only 18% of the time, -2.5% on average")}
+
+
+def ha_reversal_alert(cfg, client, store):
+    """Alert once when the last closed 6h candle completes the Heikin Ashi reversal (strategy.ha_reversals).
+    Information only: no sleeve trades on it."""
+    c6 = client.klines(cfg.symbol, "6h", limit=500)
+    if len(c6) < 30:
+        return None
+    side, when = strategy.ha_reversals(c6).iloc[-1], c6.index[-1]
+    if not side or store.get("alerted.ha6h") == str(when):
+        return None
+    store.set("alerted.ha6h", str(when))
+    title, what, odds = HA_ODDS[side]
+    msg = (f"The 6h candle from {when:%b %d %H:%M} UTC completed {what} (close {float(c6.close.iloc[-1]):,.0f}). "
+           f"{odds}. Not a trade signal: the bot doesn't act on it.")
+    log.info("%s: %s", title, msg)
+    notify.send(cfg, title, msg, tags=("chart_with_upwards_trend" if side == "bull" else "chart_with_downwards_trend",))
+    return side
 
 
 def track_short(cfg, client, store, cache, price, ts):
