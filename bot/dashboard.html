@@ -1225,13 +1225,13 @@ const Charts = (() => {
         if (lv && !paused && b[i].l <= lv) { g.held = true; g.entry = Math.min(b[i].o, lv); g.seen = up; bought.push([g.r, g.entry, "dip"]); }
         else if (up && g.armed) { g.held = true; g.entry = b[i].c; g.seen = up; bought.push([g.r, g.entry, "DI"]); }
       }
-      if (sold.length) out.push({time: b[i].t, position: "aboveBar", color: "#c2255c", shape: "arrowDown",
-        text: "sell" + (sold.length < R.length ? " " + sold.map(x => Math.round(x * 100)).join("/") + "%" : "")});
+      if (sold.length) out.push({time: b[i].t, position: "aboveBar", color: "#c2255c", shape: "arrowDown", size: 2,
+        text: "LADDER SELL" + (sold.length < R.length ? " " + sold.map(x => Math.round(x * 100)).join("/") + "%" : "")});
       const dips = bought.filter(x => x[2] === "dip"), di = bought.filter(x => x[2] === "DI");
-      if (dips.length) out.push({time: b[i].t, position: "belowBar", color: "#7c5cff", shape: "arrowUp",
-        text: "dip " + dips.map(x => Math.round(x[0] * 100)).join("/") + "%"});
-      if (di.length) out.push({time: b[i].t, position: "belowBar", color: "#7c5cff", shape: "arrowUp",
-        text: "DI buy" + (di.length === R.length ? "" : " " + di.map(x => Math.round(x[0] * 100)).join("/") + "%")});
+      if (dips.length) out.push({time: b[i].t, position: "belowBar", color: "#7c5cff", shape: "arrowUp", size: 2,
+        text: "LADDER BUY dip " + dips.map(x => Math.round(x[0] * 100)).join("/") + "%"});
+      if (di.length) out.push({time: b[i].t, position: "belowBar", color: "#7c5cff", shape: "arrowUp", size: 2,
+        text: "LADDER BUY" + (di.length === R.length ? "" : " " + di.map(x => Math.round(x[0] * 100)).join("/") + "%")});
     }
     const levels = R.filter(g => !g.held && g.x).map(g => [g.x * (1 - g.r), pct(g.r)]);
     return {out, levels};
@@ -1289,6 +1289,14 @@ const Charts = (() => {
       position: x.side === "up" ? "aboveBar" : "belowBar", color: x.side === "up" ? "#e5484d" : "#12a150", shape: "square", size: 0.7,
       text: x.side === "up" ? "up line broke" : "down line broke"}));
     if (test.signals) m.push(...testSignals());
+    if (store.get("emaX", false) && st.bars.length > 20) {   // 8/13 EMA cross on closed candles
+      const b = st.bars, c = b.map(x => x.c), f = Ind.ema(c, 8), sl = Ind.ema(c, 13);
+      for (let i = 14; i < b.length - 1; i++) {
+        const up = f[i] > sl[i], was = f[i - 1] > sl[i - 1];
+        if (up && !was) m.push({time: b[i].t, position: "belowBar", color: "#12a150", shape: "circle", size: 0.8, text: "8/13▲"});
+        if (!up && was) m.push({time: b[i].t, position: "aboveBar", color: "#e5484d", shape: "circle", size: 0.8, text: "8/13▼"});
+      }
+    }
     ladderLines.forEach(l => { try { main.series.price.removePriceLine(l); } catch (e) {} });
     ladderLines = [];
     if (store.get("ladderSig", true) && /^BTC/.test(st.sym)) {
@@ -1670,6 +1678,7 @@ const Charts = (() => {
     $("#ind-pop").innerHTML = `<h4>Your MA + EMA set</h4>` + Object.entries(MA_SET).map(([n, [, , c]]) => box(n, n, c)).join("") +
       `<h4>On the price chart</h4>${box("vol", "Volume")}${box("bb", "Bollinger Bands (20, 2)", "#7c5cff")}` +
       `<label><input type="checkbox" id="sig-toggle" ${store.get("showSig", true) ? "checked" : ""}>Strategy signals (Enter · Exit)<i style="background:#0ca678"></i></label>` +
+      `<label><input type="checkbox" id="emax-toggle" ${store.get("emaX", false) ? "checked" : ""}>8/13EMAX: green dot = EMA 8 crosses above 13, red = below<i style="background:#12a150"></i></label>` +
       `<label><input type="checkbox" id="ladder-toggle" ${store.get("ladderSig", true) ? "checked" : ""}>Dip ladder: purple ▲ buys (dip 6/10% = which quarters), ▼ sells, dotted buy-back levels<i style="background:#7c5cff"></i></label>` +
       `<label><input type="checkbox" id="crosstl-toggle" ${store.get("crossTL", true) ? "checked" : ""}>Cross trend lines (from each DI cross, re-steepen)<i style="background:#e5484d"></i></label>` +
       `<label><input type="checkbox" id="autotl-toggle" ${store.get("autoTL", true) ? "checked" : ""}>Auto trend lines (tops · bottoms)<i style="background:#e5484d"></i></label>` +
@@ -1677,6 +1686,7 @@ const Charts = (() => {
       `<h4>Panels below</h4>` + Object.entries(PANES).map(([k, n]) => box(k, n)).join("");
     $$("#ind-pop input[data-ind]").forEach(i => i.onchange = () => { i.checked ? inds.add(i.dataset.ind) : inds.delete(i.dataset.ind); store.set("inds", [...inds]); rebuild(true); });
     $("#sig-toggle").onchange = e => { store.set("showSig", e.target.checked); markers(); };
+    $("#emax-toggle").onchange = e => { store.set("emaX", e.target.checked); markers(); };
     $("#ladder-toggle").onchange = e => { store.set("ladderSig", e.target.checked); markers(); };
     $("#autotl-toggle").onchange = e => { store.set("autoTL", e.target.checked); render(); };
     $("#crosstl-toggle").onchange = e => { store.set("crossTL", e.target.checked); render(); markers(); };
