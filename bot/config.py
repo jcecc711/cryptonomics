@@ -122,8 +122,9 @@ class Config:
     short_funding_apr: float = 0.10                    # holding cost per year, estimate
     # tracked (not placed) dip ladder, see bot/ladder.py: after a sell, buy back in quarters 6/10/14/18% lower.
     # BOT_DIP_LADDER="6,10,14,18" (percent), empty = off. No dip buys from day 540 to BOT_DIP_BLOCK_END.
-    dip_ladder: tuple = (0.06, 0.10, 0.14, 0.18)
+    dip_ladder: tuple = (0.06,)
     dip_block_end: int = 1000
+    dip_ma: int = 200          # flat rungs buy when the daily close crosses above this MA (0 = off)
     alert_email: str = ""                              # email alerts go here; empty = off
     smtp_host: str = "smtp.gmail.com"
     smtp_port: int = 587                               # 587 = STARTTLS, 465 = SSL
@@ -180,8 +181,9 @@ def load():
         short_tracker=e("BOT_SHORT_TRACKER", "on").lower() in ("on", "true", "1", "yes"),
         short_contracts=int(e("BOT_SHORT_CONTRACTS", 1)),
         short_funding_apr=float(e("BOT_SHORT_FUNDING_APR", 0.10)),
-        dip_ladder=_pcts(e("BOT_DIP_LADDER", "6,10,14,18")),
+        dip_ladder=_pcts(e("BOT_DIP_LADDER", "6")),
         dip_block_end=int(e("BOT_DIP_BLOCK_END", 1000)),
+        dip_ma=int(e("BOT_DIP_MA", 200) or 0),
         alert_email=e("BOT_ALERT_EMAIL", ""),
         smtp_host=e("BOT_SMTP_HOST", "smtp.gmail.com"),
         smtp_port=int(e("BOT_SMTP_PORT", 587)),

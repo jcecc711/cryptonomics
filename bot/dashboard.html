@@ -1197,6 +1197,8 @@ const Charts = (() => {
   // The dip ladder replayed on this chart's candles (bench/dip_ladder.py, the live sleeves' rule): every quarter sells
   // on a DI cross down (once DI+ has led), the stop or the bear window; after a sell at X each quarter buys back at its
   // own dip under X, or on the next fresh DI cross up. No dip buys on days 540 to dip_block_end after a halving.
+  // Every flat quarter also buys at the open of the day after a daily close crosses above the MA dip_ma (200),
+  // bear window included, and the bear window doesn't force that buy out (needs dip_ma days of candles on the chart).
   // On this timeframe's candles (the bot checks every 5 minutes), so fills are approximate.
   const HALVINGS = ["2012-11-28", "2016-07-09", "2020-05-11", "2024-04-20", "2028-04-15"].map(d => Date.parse(d + "T00:00:00Z") / 1000);
   const daysSinceHalving = t => { let h = null; for (const x of HALVINGS) if (x <= t) h = x; return h == null ? null : Math.floor((t - h) / 86400); };
@@ -1207,21 +1209,31 @@ const Charts = (() => {
     const b = st.bars, n = b.length - 1, sec = TF_SEC[st.tf] || 86400;
     if (n < 120 || !rungs.length) return {out: [], levels: []};
     const d = Ind.dmi(b.map(x => x.h), b.map(x => x.l), b.map(x => x.c), diLen(), 9);
-    const R = rungs.map(r => ({r, held: false, entry: 0, x: null, armed: false, seen: false}));
+    const R = rungs.map(r => ({r, held: false, entry: 0, x: null, armed: false, seen: false, ma: false}));
     const out = [], pct = r => Math.round(r * 100) + "%";
+    const maN = c.dip_ma == null ? 200 : c.dip_ma, crossDay = new Set(), dayOf = t => Math.floor(t / 86400);
+    if (maN && sec <= 86400) {                       // daily closes (UTC days) from this chart's closed candles
+      const days = [];
+      for (let i = 0; i < n; i++) { const k = dayOf(b[i].t); if (days.length && days[days.length - 1][0] === k) days[days.length - 1][1] = b[i].c; else days.push([k, b[i].c]); }
+      const sm = Ind.sma(days.map(x => x[1]), maN);
+      for (let j = 1; j < days.length - 1; j++)      // the last day may still be open
+        if (sm[j - 1] != null && days[j][1] > sm[j] && days[j - 1][1] <= sm[j - 1]) crossDay.add(days[j][0] + 1);
+    }
     for (let i = 100; i < n; i++) {                 // closed candles; a reading is known when its candle closes
       const up = d.p[i] > d.m[i], day = daysSinceHalving(b[i].t + sec);
+      const maBuy = crossDay.has(dayOf(b[i].t)) && dayOf(b[i - 1].t) !== dayOf(b[i].t);
       const bear = bearOn && day != null && day >= 540 && day <= 910, paused = bearOn && day != null && day >= 540 && day < pauseEnd;
       const sold = [], bought = [];
       for (const g of R) {
         if (g.held) {
           g.seen = g.seen || up;
-          if (bear || (stop && b[i].c < g.entry * (1 - stop)) || (g.seen && !up)) {
-            g.held = false; g.x = b[i].c; g.armed = !up; sold.push(g.r);
+          if ((bear && !g.ma) || (stop && b[i].c < g.entry * (1 - stop)) || (g.seen && !up)) {
+            g.held = false; g.x = b[i].c; g.armed = !up; g.ma = false; sold.push(g.r);
           }
           continue;
         }
         if (!up) g.armed = true;
+        if (maBuy) { g.held = true; g.entry = b[i].o; g.seen = up; g.ma = true; bought.push([g.r, g.entry, "MA"]); continue; }
         if (bear) continue;
         const lv = g.x ? g.x * (1 - g.r) : null;
         if (lv && !paused && b[i].l <= lv) { g.held = true; g.entry = Math.min(b[i].o, lv); g.seen = up; bought.push([g.r, g.entry, "dip"]); }
@@ -1229,7 +1241,9 @@ const Charts = (() => {
       }
       if (sold.length) out.push({time: b[i].t, position: "aboveBar", color: "#c2255c", shape: "arrowDown", size: 2,
         text: "LADDER SELL" + (sold.length < R.length ? " " + sold.map(x => Math.round(x * 100)).join("/") + "%" : "")});
-      const dips = bought.filter(x => x[2] === "dip"), di = bought.filter(x => x[2] === "DI");
+      const dips = bought.filter(x => x[2] === "dip"), di = bought.filter(x => x[2] === "DI"), mab = bought.filter(x => x[2] === "MA");
+      if (mab.length) out.push({time: b[i].t, position: "belowBar", color: "#7c5cff", shape: "arrowUp", size: 2,
+        text: "LADDER BUY MA" + maN});
       if (dips.length) out.push({time: b[i].t, position: "belowBar", color: "#7c5cff", shape: "arrowUp", size: 2,
         text: "LADDER BUY dip " + dips.map(x => Math.round(x[0] * 100)).join("/") + "%"});
       if (di.length) out.push({time: b[i].t, position: "belowBar", color: "#7c5cff", shape: "arrowUp", size: 2,

@@ -327,7 +327,7 @@ def status(cfg, store, lock):
                          "strategies": list(cfg.strategies), "adx_level": cfg.adx_level,
                          "bear_filter": cfg.bear_filter, "stop_pct": cfg.stop_pct, "price_guard": cfg.price_guard,
                          "di_len": cfg.di_len, "di_len_tf": cfg.di_len_tf,
-                         "dip_ladder": list(cfg.dip_ladder), "dip_block_end": cfg.dip_block_end, "adx_smoothing": cfg.adx_smoothing,
+                         "dip_ladder": list(cfg.dip_ladder), "dip_block_end": cfg.dip_block_end, "dip_ma": cfg.dip_ma, "adx_smoothing": cfg.adx_smoothing,
                          "join_open_trend": cfg.join_open_trend, "max_order_usd": cfg.max_order_usd,
                          "maker_timeout_min": cfg.maker_timeout_min, "taker_fallback": cfg.taker_fallback,
                          "max_slippage": cfg.max_slippage, "paper_start_usd": cfg.paper_start_usd,

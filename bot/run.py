@@ -139,11 +139,18 @@ class Sleeve:
             last = self.store.rows("SELECT exit_price FROM trades WHERE strategy=? AND exit_time IS NOT NULL"
                                    " ORDER BY id DESC LIMIT 1", self.name)
             armed = self.store.get(f"{self.name}.state")
+            armed = (self.cfg.join_open_trend or not up) if armed is None else bool(armed)
+            x, seen, ma = last[0]["exit_price"] if last else None, bool(trade), False
+            if r:   # the rungs were changed (BOT_DIP_LADDER): carry the old rungs' state over
+                old = list(r.values())
+                x = next((g["x"] for g in old if g.get("x")), x)
+                armed = any(g.get("armed") for g in old if not g["held"]) if not trade else armed
+                seen = any(g.get("seen_up") for g in old if g["held"]) if trade else False
+                ma = any(g.get("ma") for g in old if g["held"])
             units = self._split(self.btc, len(self.rung_names)) if trade else [Decimal(0)] * len(self.rung_names)
             r = {n: {"held": bool(trade), "units": str(u), "entry": trade["entry_price"] if trade else 0.0,
-                     "x": last[0]["exit_price"] if last else None,
-                     "armed": (self.cfg.join_open_trend or not up) if armed is None else bool(armed),
-                     "seen_up": bool(trade)} for n, u in zip(self.rung_names, units)}
+                     "x": x, "armed": armed, "seen_up": seen, "ma": ma and bool(trade)}
+                 for n, u in zip(self.rung_names, units)}
             self.store.set(f"{self.name}.rungs", r)
         return r
 
@@ -152,9 +159,10 @@ class Sleeve:
         part = (qty / n).quantize(Decimal("0.00000001"), rounding="ROUND_DOWN")
         return [part] * (n - 1) + [qty - part * (n - 1)]
 
-    def rung_plan(self, up, price, close_1h, days, dips_only=False):
+    def rung_plan(self, up, price, close_1h, days, dips_only=False, ma_cross=None):
         """(sells, buys): rung names with reasons. `up`: DI+ on top (None on the 5-minute dip check);
-        `days`: days since the last halving (None if unknown: no bear window, no dip pause)."""
+        `days`: days since the last halving (None if unknown: no bear window, no dip pause);
+        `ma_cross`: a reason if the daily close just crossed above the MA: every flat rung buys, bear window or not."""
         r = self.rungs(up)
         on = self.cfg.bear_filter == "halving" and days is not None
         bear = on and regime.BEAR_START <= days <= regime.BEAR_END
@@ -165,7 +173,7 @@ class Sleeve:
                 if dips_only:
                     continue
                 g["seen_up"] = g["seen_up"] or up
-                if bear:
+                if bear and not g.get("ma"):     # a rung bought on the MA cross rides out the bear window
                     sells[n] = "bear filter: exiting (halving-cycle bear window)"
                 elif self.cfg.stop_pct and close_1h is not None and close_1h < g["entry"] * (1 - self.cfg.stop_pct):
                     sells[n] = f"stop: 1h close {close_1h:,.2f} under {g['entry'] * (1 - self.cfg.stop_pct):,.2f}"
@@ -174,6 +182,9 @@ class Sleeve:
                 continue
             if not dips_only and not up:
                 g["armed"] = True
+            if ma_cross:
+                buys[n] = ma_cross
+                continue
             if bear:
                 if not dips_only and up and g["armed"]:
                     self._skipped = "bear filter: skipped a buy signal (halving-cycle bear window)"
@@ -200,7 +211,7 @@ class Sleeve:
                 for n in sells:
                     g = r[n]
                     if done:
-                        g.update(held=False, units="0", x=f.avg_price, armed=not up)
+                        g.update(held=False, units="0", x=f.avg_price, armed=not up, ma=False)
                     else:   # part filled: each selling rung keeps its share of what's left
                         g["units"] = str(Decimal(g["units"]) * (1 - f.base / qty))
                 if not any(g["held"] for g in r.values()):
@@ -221,7 +232,8 @@ class Sleeve:
                     held_units = sum(Decimal(g["units"]) for g in r.values() if g["held"])
                     parts = self._split(self.btc - held_units, flat)
                     for (n, g), u in zip([(n, g) for n, g in r.items() if not g["held"]], parts):
-                        g.update(held=True, units=str(u), entry=t["entry_price"], seen_up=bool(up))
+                        g.update(held=True, units=str(u), entry=t["entry_price"], seen_up=bool(up),
+                                 ma=buys.get(n, "").startswith("MA"))
                     self.store.set(f"{self.name}.rungs", r)
                     return "BUY", adopted
             budget = min(self.cash * len(buys) / flat, self.broker.balances()[0], Decimal(str(self.cfg.max_order_usd)))
@@ -231,7 +243,8 @@ class Sleeve:
                 self.set_balances(self.cash - f.quote - f.fee_quote, self.btc + got)
                 self.store.add_to_trade(self.name, f.avg_price, float(got), float(f.quote) + f.fee_usd)
                 for n, u in zip(buys, self._split(got, len(buys))):
-                    r[n].update(held=True, units=str(u), entry=f.avg_price, seen_up=bool(up))
+                    r[n].update(held=True, units=str(u), entry=f.avg_price, seen_up=bool(up),
+                                ma=buys[n].startswith("MA"))
                 acted.append("BUY")
                 notes.append(f"bought {f.base} at {f.avg_price:,.2f} ({', '.join(f'{float(n):.0%} rung: {w}' for n, w in buys.items())})")
             elif budget > 1:
@@ -698,20 +711,46 @@ def track_ladder(cfg, client, store, sleeves, results, price, ts):
                     f"({t['ratio']:.3f}x). BTC ${price:,.0f}", tags=("ladder",))
 
 
+def ma_cross(cfg, client, store):
+    """(day, reason) if the last closed daily candle closed above the dip MA after closing at or under it the day
+    before and that day isn't handled yet; else None. The daily candles are read once per UTC day."""
+    today = str(pd.Timestamp(now()).date())
+    if not cfg.dip_ma or store.get("ma_cross.checked") == today:
+        return None
+    k = client.klines(cfg.symbol, "1d", limit=cfg.dip_ma + 2)
+    ma = k.close.rolling(cfg.dip_ma).mean()
+    if len(k) < cfg.dip_ma + 1 or ma.iloc[-2] != ma.iloc[-2]:
+        store.set("ma_cross.checked", today)
+        return None
+    day, c = str(k.index[-1].date()), k.close
+    if c.iloc[-1] > ma.iloc[-1] and c.iloc[-2] <= ma.iloc[-2] and store.get("ma_cross.done") != day:
+        return day, f"MA{cfg.dip_ma}: the {day} daily close {c.iloc[-1]:,.2f} crossed above it ({ma.iloc[-1]:,.2f})"
+    store.set("ma_cross.checked", today)
+    return None
+
+
 def dip_check(cfg, client, sleeves, store):
-    """Every 5 minutes: buy any rung whose dip level the live price has reached."""
+    """Every 5 minutes: buy any rung whose dip level the live price has reached, and every flat rung on a
+    daily close crossing above the dip MA (bear window and dip pause included)."""
     rule = [s for s in sleeves if s.kind == "di"]
-    if not cfg.dip_ladder or not any(s.ladder_levels() for s in rule) or cfg.stop_file.exists():
+    if not cfg.dip_ladder or cfg.stop_file.exists():
+        return []
+    cross = ma_cross(cfg, client, store)
+    if not cross and not any(s.ladder_levels() for s in rule):
         return []
     bid, ask = client.book(cfg.symbol)
     price = float((bid + ask) / 2)
     done, cache, days = [], {}, ladder.days_since_halving(pd.Timestamp(now()))
     for s in rule:
-        _, buys = s.rung_plan(store.get(f"{s.name}.up"), price, None, days, dips_only=True)
+        _, buys = s.rung_plan(store.get(f"{s.name}.up"), price, None, days, dips_only=True,
+                              ma_cross=cross and cross[1])
         if buys:
             action, note = s.ladder_trade(client, cache, {}, buys, store.get(f"{s.name}.up"))
             log.info("%s dip ladder: %s", s.name, note)
             done.append((s.name, action, note))
+    if cross:
+        store.set("ma_cross.done", cross[0])
+        store.set("ma_cross.checked", str(pd.Timestamp(now()).date()))
     if done:
         notify.send(cfg, f"Dip ladder buy ({cfg.mode.upper()})",
                     "\n".join(f"{n}: {note}" for n, _, note in done) + f"\nBTC ${price:,.0f}",

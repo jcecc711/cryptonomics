@@ -3,6 +3,7 @@
     python -m unittest discover -s tests -v
 """
 import base64
+import dataclasses
 import json
 import sys
 import tempfile
@@ -95,6 +96,8 @@ class Clock:
 def make_cfg(tmp, **kw):
     kw.setdefault("timeframes", ("1d",))
     kw.setdefault("strategies", ("di",))
+    kw.setdefault("dip_ladder", (0.06, 0.10, 0.14, 0.18))
+    kw.setdefault("dip_ma", 0)
     kw.setdefault("price_guard", 0.0)   # the fake book (~100) and the synthetic candles live at different prices
     return Config(data_dir=Path(tmp), poll_sec=10, maker_timeout_min=1, **kw)
 
@@ -881,6 +884,83 @@ class TestLiveDipLadder(unittest.TestCase):
         r = self.store.get("1d.rungs")
         self.assertTrue(all(not g["held"] and g["x"] for g in r.values()))
 
+
+
+class TestSixPercentAndMaCross(unittest.TestCase):
+    """Dec 2026: one rung at 6%, and every flat rung buys on a daily close crossing above the MA200, always."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cfg = make_cfg(self.tmp.name, short_tracker=False, paper_start_usd=1000, dip_ladder=(0.06,), dip_ma=200)
+        self.store = Store(self.cfg.db_path)
+        self.clock = Clock()
+        self.fake_time = FakeTime(self.clock)
+
+    def tearDown(self):
+        self.fake_time.__exit__()
+        self.store.db.close()
+        self.tmp.cleanup()
+
+    def daily(self, last_two):
+        idx = pd.date_range(end="2026-08-16", periods=205, freq="D")
+        c = [100.0] * 203 + list(last_two)
+        return pd.DataFrame({"open": c, "high": c, "low": c, "close": c, "volume": 1.0}, index=idx)
+
+    def sleeve(self, px, cfg=None, last_two=(90.0, 120.0)):
+        client = FakeClient([(0, f"{px:.2f}", f"{px + 0.01:.2f}")], clock=self.clock)
+        client.candles = {"1d": self.daily(last_two)}
+        _, sleeves, _ = run.make(cfg or self.cfg, client, self.store)
+        run.fund(sleeves)
+        return client, sleeves
+
+    def test_old_rungs_carry_over_to_one(self):
+        old = dataclasses.replace(self.cfg, dip_ladder=(0.06, 0.10, 0.14, 0.18))
+        _, sleeves = self.sleeve(98.0, old)
+        r = sleeves[0].rungs(up=False)
+        for g in r.values():
+            g.update(x=110.0, armed=True)
+        self.store.set("1d.rungs", r)
+        _, sleeves = self.sleeve(98.0)
+        r = sleeves[0].rungs(up=False)
+        self.assertEqual(list(r), ["0.06"])
+        self.assertEqual((r["0.06"]["held"], r["0.06"]["x"], r["0.06"]["armed"]), (False, 110.0, True))
+
+    def test_ma_cross_buys_in_the_bear_window_and_holds_through_it(self):
+        client, sleeves = self.sleeve(98.0)
+        s = sleeves[0]
+        r = s.rungs(up=False)
+        r["0.06"]["x"] = 110.0                       # 6% level 103.4 is reached, but dips are paused on day 849
+        self.store.set("1d.rungs", r)
+        self.store.set("1d.up", False)
+        with unittest.mock.patch("bot.run.now", lambda: "2026-08-17 00:05:00"), \
+             unittest.mock.patch("bot.notify.send", lambda *a, **k: None):
+            done = run.dip_check(self.cfg, client, sleeves, self.store)
+        self.assertEqual(len(done), 1)
+        self.assertIn("MA200", done[0][2])
+        g = self.store.get("1d.rungs")["0.06"]
+        self.assertTrue(g["held"] and g["ma"])
+        self.assertLess(float(s.cash), 5)
+        sells, _ = s.rung_plan(False, 98.0, 98.0, 849)          # bear window: an MA-bought rung isn't forced out
+        self.assertEqual(sells, {})
+        sells, _ = s.rung_plan(True, 98.0, 98.0, 849)
+        sells, _ = s.rung_plan(False, 98.0, 98.0, 849)          # the DI rule still sells it
+        self.assertEqual(set(sells), {"0.06"})
+
+    def test_ma_cross_buys_once_per_cross(self):
+        client, sleeves = self.sleeve(98.0)
+        s = sleeves[0]
+        with unittest.mock.patch("bot.run.now", lambda: "2027-06-01 00:05:00"), \
+             unittest.mock.patch("bot.notify.send", lambda *a, **k: None):
+            self.assertEqual(len(run.dip_check(self.cfg, client, sleeves, self.store)), 1)
+            action, _ = s.ladder_trade(client, {}, {"0.06": "test"}, {}, False)
+            self.assertEqual(action, "SELL")
+            self.assertEqual(run.dip_check(self.cfg, client, sleeves, self.store), [])
+        self.assertIsNone(self.store.current_trade("1d"))
+
+    def test_no_buy_without_a_cross(self):
+        client, sleeves = self.sleeve(98.0, last_two=(120.0, 121.0))      # already above: no fresh cross
+        with unittest.mock.patch("bot.run.now", lambda: "2027-06-01 00:05:00"):
+            self.assertEqual(run.dip_check(self.cfg, client, sleeves, self.store), [])
+        self.assertEqual(self.store.get("ma_cross.checked"), "2027-06-01")
 
 class TestManualPosition(unittest.TestCase):
     def setUp(self):
